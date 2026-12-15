@@ -8,7 +8,7 @@
 
 [![Version](https://img.shields.io/github/v/release/lss1314dks/Plume-IME?color=0067C0&style=flat-square)](https://github.com/lss1314dks/Plume-IME/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20(x64%20%26%20x86)-0078D6?style=flat-square)](CONTRIBUTING.md)
-[![Stack](https://img.shields.io/badge/built%20with-Rust%20%2B%20GPUI%20%2B%20TSF-EA580C?style=flat-square)](Cargo.toml)
+[![Stack](https://img.shields.io/badge/built%20with-Rust%20%2B%20GPUI%20%2B%20WebView2%20%2B%20TSF-EA580C?style=flat-square)](Cargo.toml)
 [![Engine](https://img.shields.io/badge/engine-librime%201.18.0%20(Patched)-16A34A?style=flat-square)](patches/librime-1.18.0)
 [![Privacy](https://img.shields.io/badge/typing-offline-0F766E?style=flat-square)](SECURITY.md)
 
@@ -18,7 +18,7 @@
 
 <img src="docs/preview-ui.png" width="880" alt="轻羽输入法 (Plume IME) 设置中心：左侧为浅色输入设置，右侧为深色候选外观与实时预览">
 
-<sub>原生 GPUI 设置中心：左侧为浅色「输入设置」，右侧为深色「候选外观」及实时候选栏预览</sub>
+<sub>轻量设置中心：左侧为浅色「输入设置」，右侧为深色「候选外观」及实时候选栏预览（候选框与 Emoji 面板继续保持原生 GPUI 120 FPS 渲染）</sub>
 
 </div>
 
@@ -166,7 +166,7 @@
 
 ### 2. 设置中心
 
-基于 [GPUI](https://github.com/zed-industries/zed) 构建的四分页双栏设置窗口，适配 Windows 高 DPI 与系统浅/深色：
+独立进程、基于 Rust + WebView2（[tao](https://github.com/tauri-apps/tao) / [wry](https://github.com/tauri-apps/wry)）构建的四分页双栏设置窗口（单文件约 `2.25 MB`，前端资源编译期静态嵌入），与常驻的 GPUI 候选框核心彻底隔离、零影响打字性能；支持定制无边框圆角标题栏、窗口缩放、高 DPI 与系统浅/深色自适应、流畅弹簧微动效，并在关闭窗口时自动回收全部关联 WebView2 子进程（零常驻后台、零残留内存）：
 
 <div align="center">
 
@@ -180,7 +180,7 @@
 
 | 页面 / 入口 | 具体功能 |
 | --- | --- |
-| **输入设置** | • **输入习惯**：按应用记住中英文、中文标点、**Emoji 快捷面板开关**、模糊音状态快捷入口<br>• **用词习惯**：本地词频学习开关（点 `?` 可直接查看、复制路径或打开 `rime_ice.userdb` 所在文件夹）、内置**自定义短语编辑器**（带条数统计与格式校验）<br>• 底部提供「重新加载」和「恢复默认设置」（恢复默认会保留已导入词库和自定义短语） |
+| **输入设置** | • **输入习惯**：按应用记住中英文、中文标点、**Emoji 快捷面板开关**、**记住常用 Emoji 与一键清空记录**、模糊音状态快捷入口<br>• **用词习惯**：本地词频学习开关（点 `?` 可直接查看、复制路径或打开 `rime_ice.userdb` 所在文件夹）、内嵌式**自定义短语表格编辑器**（带条数统计、实时与重复简码双向高亮校验，保存保留原注释）<br>• 底部提供「重新加载」和「恢复默认设置」（恢复默认会保留已导入词库和自定义短语） |
 | **模糊音** | • 独立总开关：关闭后记住原有勾选，下次打开直接恢复<br>• **平翘舌**（`z↔zh c↔ch s↔sh`）、**前后鼻音**（`an↔ang en↔eng in↔ing`）、**鼻音和边音**（`n↔l`）分项开关与例词，准确读音始终排在前面 |
 | **候选外观** | • 每页 **5～9 个**候选、**14～22 px** 字号、**跟随系统 / 浅色 / 深色**三种配色<br>• 下方实时显示候选栏预览效果，调完立刻生效 |
 | **词库管理** | • 拖放或批量选择 UTF-8 `.txt` / `.tsv` 文件（单文件最大 16 MB）；纯词表自动生成拼音，多音字支持 `词条 + Tab + 拼音` 和 Rime 导出格式<br>• 按导入文件单独记录在用户目录 `imports/`，可看导入条数/跳过行数/日期、单独删除（不影响原文件和其他词库）<br>• 一键**导出学习记录**（Rime 格式）或**导出合并词库**（跨来源去重） |
@@ -272,7 +272,8 @@ rustup target add i686-pc-windows-msvc
 | [`platforms/tsf/`](platforms/tsf/src) | Windows 32/64 位 TSF 组件：拦截按键、内联组合串、光标位置锚定、语言栏图标 |
 | [`crates/core/`](crates/core/src) | 共享 IPC 协议、分级超时预算、服务端进程校验、配置与导入词库存储（`dictionaries.rs`）、候选框压测客户端（`candidate-bench.rs`） |
 | [`crates/engine/`](crates/engine/src) | 输入会话状态机、C 适配层、自定义短语与导入词库整合、Emoji 索引与检索（`emoji.rs` / `emoji_aliases.rs`）、引擎基准工具（`verify.rs`） |
-| [`apps/`](apps/src) | `suyan-server`（Broker + GPUI 候选/Emoji 弹窗 + `perf.rs` 采样）、`suyan-settings`（四分页设置中心）、`suyan-playground`（试打窗口） |
+| [`crates/settings/`](crates/settings/src) | 独立轻量设置中心 `suyan-settings`（`tao` / `wry` WebView2 桌面壳体、内嵌前后端 UI 与 IPC、词库管理、内嵌自定义短语表格编辑器、关窗 Job Object 子进程回收） |
+| [`apps/`](apps/src) | `suyan-server`（Broker + GPUI 候选/Emoji 弹窗 + `perf.rs` 采样）、`suyan-playground`（试打窗口） |
 | [`patches/librime-1.18.0/`](patches/librime-1.18.0) | 两份独立、可回退的 `librime 1.18.0` 性能补丁 |
 | [`resources/`](resources) | Rime 输入方案、开发词表、混输词表、羽毛图标 SVG/ICO 与第三方许可文件 |
 | [`scripts/`](scripts) | 依赖检查、`librime` 补丁构建、词库编译、整句对比、候选框压测（`stress-candidate.ps1`）、检查更新（`update.ps1`）、微软词表迁移与一键打包 |
@@ -284,5 +285,5 @@ rustup target add i686-pc-windows-msvc
 
 - **文档与测试报告**：[使用指南](docs/guide.md) · [候选框第一阶段性能验证](docs/performance-candidate-phase1.md) · [引擎性能优化报告](docs/performance-optimization-0.1.6.md) · [基础功能验收记录](docs/input-verification-0.1.5.md) · [更新记录](CHANGELOG.md)
 - **问题反馈**：前往 [GitHub Issues](https://github.com/lss1314dks/Plume-IME/issues) 提交，尽量写明目标程序版本、按键顺序和预期结果；请勿附带私人内容，隐私说明见 [SECURITY.md](SECURITY.md)。
-- **开源致谢**：输入引擎基于 [librime 1.18.0](https://github.com/rime/librime)，主词库来自 [雾凇拼音 (rime-ice)](https://github.com/iDvel/rime-ice)，补充词条精选自 [万象拼音](https://github.com/amzxyz/rime-wanxiang) 与 [袖珍简化字拼音](https://github.com/rime/rime-pinyin-simp)，界面、系统接入与基础库使用 [GPUI](https://github.com/zed-industries/zed)、[windows-rs](https://github.com/microsoft/windows-rs)、[pinyin](https://crates.io/crates/pinyin) 与 [emojis](https://crates.io/crates/emojis)。完整署名与许可见 [NOTICE.md](NOTICE.md)。
+- **开源致谢**：输入引擎基于 [librime 1.18.0](https://github.com/rime/librime)，主词库来自 [雾凇拼音 (rime-ice)](https://github.com/iDvel/rime-ice)，补充词条精选自 [万象拼音](https://github.com/amzxyz/rime-wanxiang) 与 [袖珍简化字拼音](https://github.com/rime/rime-pinyin-simp)，界面、系统接入与基础库使用 [GPUI](https://github.com/zed-industries/zed)、[wry](https://github.com/tauri-apps/wry)、[tao](https://github.com/tauri-apps/tao)、[windows-rs](https://github.com/microsoft/windows-rs)、[pinyin](https://crates.io/crates/pinyin) 与 [emojis](https://crates.io/crates/emojis)。完整署名与许可见 [NOTICE.md](NOTICE.md)。
 - **许可说明**：本仓库原创代码暂未指定开源许可证；引用的第三方组件与词库各自适用其原有许可。

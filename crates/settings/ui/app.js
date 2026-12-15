@@ -1,0 +1,1535 @@
+const encoder = new TextEncoder();
+
+const DEFAULT_SETTINGS = {
+  remember: true,
+  chinese_punctuation: true,
+  fuzzy: false,
+  learning: true,
+  page: 5,
+  font: 16,
+  theme: 'System',
+  fuzzy_retroflex: true,
+  fuzzy_nasals: true,
+  fuzzy_n_l: true,
+  emoji_picker: true,
+  emoji_history: true,
+};
+
+const TABS = [
+  { title: '输入设置', subtitle: '按 Shift 键，在中文和英文之间切换。' },
+  { title: '模糊音', subtitle: '选出你容易混淆的读音，准确匹配的词仍然优先。' },
+  { title: '候选外观', subtitle: '调整候选栏，预览会随设置实时变化。' },
+  { title: '词库管理', subtitle: '从本机添加词库，按文件查看导入结果。' },
+];
+
+const HELP = [
+  {
+    title: '按应用记住中英文',
+    body: '在浏览器用中文，在代码编辑器用英文。切回应用时，自动沿用上次的输入状态。',
+  },
+  {
+    title: '中文标点',
+    body: '中文模式下，逗号和句号键输入「，」「。」。关闭后输入半角标点。',
+  },
+  {
+    title: '模糊音',
+    body: '开启平翘舌后，输入 zi 也能找到「知」。准确读音优先。只开启容易混淆的组，可以减少无关候选。',
+  },
+  {
+    title: '本地词频学习',
+    body: '常选的词会逐渐排到前面。记录保存在本机，关闭后暂停学习，已有记录保留。',
+  },
+  {
+    title: '导入词库',
+    body: 'UTF-8 文本，每个文件最多 16 MB。每行一个词，自动生成拼音。多音字可按「词条 + Tab + 拼音」指定读音。支持 Rime 导出文件。按完整拼音匹配，不恢复历史词频。合并导出仅包含已导入词条，学习记录单独导出。',
+  },
+  {
+    title: 'Emoji 快捷面板',
+    body: '中文模式下输入冒号 : 弹出表情面板，支持英文短码（如 :smile）和拼音关键词（如 :xiao）检索；输入 :: 可直接打出冒号。',
+  },
+];
+
+const FUZZY_GROUPS = [
+  {
+    key: 'fuzzy_retroflex',
+    title: '平翘舌',
+    sub: 'z ↔ zh　 c ↔ ch　 s ↔ sh',
+    example: '输入 zi 也能选「知」zhī',
+  },
+  {
+    key: 'fuzzy_nasals',
+    title: '前后鼻音',
+    sub: 'an ↔ ang　 en ↔ eng　 in ↔ ing',
+    example: '输入 jin 也能选「京」jīng',
+  },
+  {
+    key: 'fuzzy_n_l',
+    title: '鼻音和边音',
+    sub: 'n ↔ l',
+    example: '输入 nan 也能选「蓝」lán',
+  },
+];
+
+const PREVIEW_WORDS = [...'是时事市十使试式师'];
+
+const SVG = {
+  chevronRight:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>',
+  chevronDown:
+    '<svg class="dropdown-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>',
+  check:
+    '<svg class="dropdown-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  upload:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M4 14.5v3.5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3.5"/></svg>',
+  book:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 18.5V6a2.5 2.5 0 0 1 2.5-2.5H19v13H7.5A2.5 2.5 0 0 0 5 18.5Zm0 0A2.5 2.5 0 0 0 7.5 21H19v-4.5M9 7.5h6.5"/></svg>',
+  trash:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V7"/></svg>',
+  toast: {
+    info: '<svg class="toast-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 10.5v5.5M12 7.5h.01"/></svg>',
+    success:
+      '<svg class="toast-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></svg>',
+    warn: '<svg class="toast-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4 3 19.5h18L12 4Z"/><path d="M12 10v4.5M12 17.2h.01"/></svg>',
+    error:
+      '<svg class="toast-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5l5 5M14.5 9.5l-5 5"/></svg>',
+  },
+};
+
+const appState = {
+  version: '',
+  settings: { ...DEFAULT_SETTINGS },
+  systemDark: window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false,
+  phrasesCount: 0,
+  learningLocation: '',
+  learningExists: false,
+  records: [],
+  activePage: 0,
+  previewSelected: 0,
+  maximized: false,
+  dragActive: false,
+  busy: false,
+  busyMessage: '',
+  openDropdown: null,
+  modal: null, // { kind, ... }
+};
+
+const $ = (id) => document.getElementById(id);
+const els = {
+  titlebar: $('titlebar'),
+  logo: $('titlebar-logo'),
+  winMin: $('win-min'),
+  winMax: $('win-max'),
+  winClose: $('win-close'),
+  nav: $('nav'),
+  navIndicator: $('nav-indicator'),
+  btnCheckUpdate: $('btn-check-update'),
+  appVersion: $('app-version'),
+  main: $('main'),
+  pageViewport: $('page-viewport'),
+  busyPill: $('busy-pill'),
+  busyText: $('busy-text'),
+  toastHost: $('toast-host'),
+  modalBackdrop: $('modal-backdrop'),
+  modalDialog: $('modal-dialog'),
+};
+
+function esc(value) {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function formatPathBreaks(path) {
+  return esc(path).replaceAll('\\', '\\<wbr>');
+}
+
+function utf8Bytes(str) {
+  return encoder.encode(str).length;
+}
+
+// Browser-only standalone mock when running outside WebView2 host
+const mockStore = {
+  settings: { ...DEFAULT_SETTINGS },
+  phrases: [{ code: 'dz', text: '我的常用地址' }],
+  records: [
+    {
+      id: 'demo-1.json',
+      name: '计算机专业词汇.tsv',
+      date: '2026-12-15 10:32',
+      count: 1286,
+      skipped: 12,
+      error: '',
+    },
+    {
+      id: 'demo-2.json',
+      name: '常用地名.txt',
+      date: '2026-12-15 09:15',
+      count: 356,
+      skipped: 0,
+      error: '',
+    },
+  ],
+};
+
+function handleMockIpc(msg) {
+  const send = (type, payload) =>
+    queueMicrotask(() => window.__SUYAN_RECEIVE__?.({ type, payload }));
+  const emitState = () =>
+    send('state', {
+      settings: { ...mockStore.settings },
+      systemDark: appState.systemDark,
+      phrasesCount: mockStore.phrases.length,
+      learningLocation: 'C:\\Users\\Demo\\AppData\\Local\\SuyanIME\\rime\\rime_ice.userdb',
+      learningExists: true,
+      records: [...mockStore.records],
+    });
+
+  switch (msg.type) {
+    case 'ready':
+      send('init', {
+        version: '0.1.0-mock',
+        settings: { ...mockStore.settings },
+        systemDark: appState.systemDark,
+        phrasesCount: mockStore.phrases.length,
+        learningLocation: 'C:\\Users\\Demo\\AppData\\Local\\SuyanIME\\rime\\rime_ice.userdb',
+        learningExists: true,
+        records: [...mockStore.records],
+      });
+      break;
+    case 'window':
+      if (msg.cmd === 'toggleMaximize') {
+        send('windowState', { maximized: !appState.maximized });
+      }
+      break;
+    case 'saveSettings':
+      mockStore.settings = { ...mockStore.settings, ...msg.settings };
+      emitState();
+      break;
+    case 'resetSettings':
+      mockStore.settings = { ...DEFAULT_SETTINGS };
+      emitState();
+      send('toast', { text: '已恢复默认设置', kind: 'success' });
+      break;
+    case 'reloadEngine':
+      emitState();
+      send('toast', { text: '已重新加载', kind: 'success' });
+      break;
+    case 'clearEmojiHistory':
+      send('toast', { text: '已清空 Emoji 记录，重新打开面板后生效', kind: 'success' });
+      break;
+    case 'copyLearningLocation':
+      navigator.clipboard?.writeText?.(appState.learningLocation).catch(() => {});
+      send('toast', { text: '路径已复制', kind: 'success' });
+      break;
+    case 'openLearningLocation':
+      send('toast', { text: '浏览器预览模式无法调用系统资源管理器', kind: 'info' });
+      break;
+    case 'checkUpdate':
+      send('toast', { text: '浏览器预览模式仅模拟界面交互', kind: 'info' });
+      break;
+    case 'loadPhrases':
+      send('phrases', {
+        items: mockStore.phrases.map((x) => ({ ...x })),
+        tooLarge: false,
+        path: 'C:\\Users\\Demo\\AppData\\Local\\SuyanIME\\phrases.tsv',
+        error: '',
+      });
+      break;
+    case 'savePhrases': {
+      const items = (msg.items || [])
+        .map((x) => ({ code: x.code.trim(), text: x.text.trim() }))
+        .filter((x) => x.code || x.text);
+      mockStore.phrases = items;
+      send('phrasesSaved', { ok: true, error: '', conflictRows: [], phrasesCount: items.length });
+      emitState();
+      send('toast', { text: '短语已保存并应用', kind: 'success' });
+      break;
+    }
+    case 'openPhrasesExternal':
+      send('toast', { text: '已请求系统编辑器打开 phrases.tsv', kind: 'info' });
+      break;
+    case 'loadBooks':
+      emitState();
+      break;
+    case 'deleteBook':
+      mockStore.records = mockStore.records.filter((r) => r.id !== msg.id);
+      emitState();
+      send('toast', { text: '已删除词库记录', kind: 'success' });
+      break;
+    case 'importBooks':
+    case 'exportBooks':
+      send('toast', { text: '文件对话框仅在桌面端 WebView2 中可用', kind: 'info' });
+      break;
+  }
+}
+
+function post(msg) {
+  if (window.ipc && typeof window.ipc.postMessage === 'function') {
+    window.ipc.postMessage(JSON.stringify(msg));
+  } else {
+    handleMockIpc(msg);
+  }
+}
+
+// Theme Sync
+function resolveTheme() {
+  const pref = appState.settings.theme;
+  if (pref === 'Dark') return 'dark';
+  if (pref === 'Light') return 'light';
+  const mediaDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+  return appState.systemDark || mediaDark ? 'dark' : 'light';
+}
+
+function applyTheme() {
+  document.documentElement.dataset.theme = resolveTheme();
+}
+
+// Toast System
+let toastTimer = null;
+let toastHideTimer = null;
+let toastHovered = false;
+let toastRemaining = 2600;
+let toastStartedAt = 0;
+
+function clearToastTimers() {
+  if (toastTimer) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+  if (toastHideTimer) {
+    clearTimeout(toastHideTimer);
+    toastHideTimer = null;
+  }
+}
+
+function dismissToast() {
+  clearToastTimers();
+  const cur = els.toastHost.querySelector('.toast');
+  if (!cur) return;
+  cur.classList.remove('is-visible');
+  toastHideTimer = setTimeout(() => {
+    els.toastHost.innerHTML = '';
+  }, 200);
+}
+
+function scheduleToastDismiss(delay) {
+  clearTimeout(toastTimer);
+  toastStartedAt = Date.now();
+  toastRemaining = delay;
+  toastTimer = setTimeout(dismissToast, delay);
+}
+
+function showToast(text, kind = 'info') {
+  if (!text) return;
+  clearToastTimers();
+  const safeKind = SVG.toast[kind] ? kind : 'info';
+  els.toastHost.innerHTML = `<div class="toast" data-kind="${safeKind}">${SVG.toast[safeKind]}<span>${esc(text)}</span></div>`;
+  const toastEl = els.toastHost.firstElementChild;
+  toastHovered = false;
+  toastEl.addEventListener('mouseenter', () => {
+    toastHovered = true;
+    clearTimeout(toastTimer);
+    toastRemaining = Math.max(400, toastRemaining - (Date.now() - toastStartedAt));
+  });
+  toastEl.addEventListener('mouseleave', () => {
+    toastHovered = false;
+    scheduleToastDismiss(toastRemaining);
+  });
+  requestAnimationFrame(() => {
+    toastEl.classList.add('is-visible');
+  });
+  scheduleToastDismiss(2600);
+}
+
+// Busy Indicator
+function updateBusyUI() {
+  els.busyPill.hidden = !appState.busy;
+  if (appState.busy) {
+    els.busyText.textContent = appState.busyMessage || '处理中…';
+  }
+  document.querySelectorAll('[data-busy-lock]').forEach((btn) => {
+    btn.disabled = appState.busy;
+  });
+}
+
+// Sidebar Sliding Pill Indicator
+function updateNavIndicator() {
+  const buttons = els.nav.querySelectorAll('.nav-item');
+  const activeBtn = buttons[appState.activePage];
+  buttons.forEach((btn, idx) => {
+    const active = idx === appState.activePage;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', String(active));
+  });
+  if (activeBtn) {
+    els.navIndicator.style.height = `${activeBtn.offsetHeight}px`;
+    els.navIndicator.style.transform = `translateY(${activeBtn.offsetTop}px)`;
+  }
+}
+
+function updateVersionLabel() {
+  const v = appState.version ? ` · ${appState.version.startsWith('v') ? appState.version : `v${appState.version}`}` : '';
+  els.appVersion.textContent = `轻羽输入法${v}`;
+}
+
+// Settings Mutation Helper
+function commitSettings(patch) {
+  appState.settings = { ...appState.settings, ...patch };
+  applyTheme();
+  syncActivePageInPlace();
+  post({ type: 'saveSettings', settings: appState.settings });
+}
+
+// Reusable UI Snippets
+function switchHtml(id, checked, label, disabled = false) {
+  return `<button class="switch${checked ? ' is-on' : ''}" id="${id}" type="button" role="switch" aria-checked="${checked}" aria-label="${esc(label)}"${disabled ? ' disabled' : ''}><span class="switch-thumb"></span></button>`;
+}
+
+function helpBtnHtml(helpIndex, label) {
+  return `<button class="help-btn" type="button" data-help="${helpIndex}" aria-label="查看${esc(label)}说明" title="查看说明">?</button>`;
+}
+
+function fuzzyEnabledCount(cfg) {
+  if (!cfg.fuzzy) return 0;
+  return Number(Boolean(cfg.fuzzy_retroflex)) + Number(Boolean(cfg.fuzzy_nasals)) + Number(Boolean(cfg.fuzzy_n_l));
+}
+
+function renderDropdownHtml(key, label, value, options) {
+  const current = options.find((o) => String(o.value) === String(value)) || options[0];
+  return `
+    <div class="dropdown" data-dropdown="${key}">
+      <button class="dropdown-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="${esc(label)}">
+        <span class="dropdown-label">${esc(current.label)}</span>
+        ${SVG.chevronDown}
+      </button>
+      <div class="dropdown-menu" role="listbox" tabindex="-1">
+        ${options
+          .map((opt) => {
+            const selected = String(opt.value) === String(value);
+            return `<button class="dropdown-option${selected ? ' is-selected' : ''}" type="button" role="option" aria-selected="${selected}" data-value="${esc(opt.value)}">
+              <span>${esc(opt.label)}</span>
+              ${selected ? SVG.check : ''}
+            </button>`;
+          })
+          .join('')}
+      </div>
+    </div>
+  `;
+}
+
+const DROPDOWN_CONFIGS = {
+  page: {
+    label: '每页候选',
+    options: [5, 6, 7, 8, 9].map((n) => ({ value: n, label: `${n} 个` })),
+    parse: (v) => Number(v),
+  },
+  font: {
+    label: '文字大小',
+    options: [14, 16, 18, 20, 22].map((n) => ({ value: n, label: `${n} px` })),
+    parse: (v) => Number(v),
+  },
+  theme: {
+    label: '颜色',
+    options: [
+      { value: 'System', label: '跟随系统' },
+      { value: 'Light', label: '浅色' },
+      { value: 'Dark', label: '深色' },
+    ],
+    parse: (v) => v,
+  },
+};
+
+function renderPreviewCandidatesHtml() {
+  const cfg = appState.settings;
+  const count = Math.min(9, Math.max(5, Number(cfg.page) || 5));
+  const sel = Math.min(appState.previewSelected, count - 1);
+  return PREVIEW_WORDS.slice(0, count)
+    .map(
+      (word, idx) =>
+        `<div class="cand-item${idx === sel ? ' is-selected' : ''}" data-cand-idx="${idx}" role="button" tabindex="0" aria-label="候选 ${idx + 1} ${word}">
+          <span class="cand-num">${idx + 1}</span>
+          <span class="cand-word">${word}</span>
+        </div>`,
+    )
+    .join('');
+}
+
+function buildPageHtml(pageIndex) {
+  const cfg = appState.settings;
+  const tab = TABS[pageIndex];
+  const header = `<div class="page-header"><h1 class="page-title">${tab.title}</h1><p class="page-subtitle">${tab.subtitle}</p></div>`;
+
+  if (pageIndex === 0) {
+    const fCount = fuzzyEnabledCount(cfg);
+    const fuzzySummary = cfg.fuzzy ? `已开启 ${fCount} 组` : '关闭';
+    return `${header}
+      <h2 class="section-heading">输入习惯</h2>
+      <div class="card card-clipped">
+        <div class="row row-interactive has-sub" data-toggle="remember">
+          <div class="row-main">
+            <div class="row-title-line"><span class="row-title">按应用记住中英文</span>${helpBtnHtml(0, '按应用记住中英文')}</div>
+            <div class="row-sub">切回应用时，沿用上次的输入状态</div>
+          </div>
+          <div class="row-end">${switchHtml('sw-remember', cfg.remember, '按应用记住中英文')}</div>
+        </div>
+        <div class="row row-interactive has-sub" data-toggle="chinese_punctuation">
+          <div class="row-main">
+            <div class="row-title-line"><span class="row-title">中文标点</span>${helpBtnHtml(1, '中文标点')}</div>
+            <div class="row-sub">中文模式下使用「，」「。」等标点</div>
+          </div>
+          <div class="row-end">${switchHtml('sw-punct', cfg.chinese_punctuation, '中文标点')}</div>
+        </div>
+        <div class="row row-interactive has-sub" data-toggle="emoji_picker">
+          <div class="row-main">
+            <div class="row-title-line"><span class="row-title">Emoji 快捷面板</span>${helpBtnHtml(5, 'Emoji 快捷面板')}</div>
+            <div class="row-sub">中文模式下输入 : 弹出表情面板，支持英文短码与拼音检索</div>
+          </div>
+          <div class="row-end">${switchHtml('sw-emoji-picker', cfg.emoji_picker, 'Emoji 快捷面板')}</div>
+        </div>
+        <div class="row row-interactive has-sub" data-toggle="emoji_history">
+          <div class="row-main">
+            <div class="row-title-line"><span class="row-title">记住常用 Emoji</span></div>
+            <div class="row-sub">仅保存在本机，关闭后暂停记录和排序，不清空历史</div>
+          </div>
+          <div class="row-end">
+            <button class="btn btn-danger-text" id="btn-clear-emoji" type="button" data-busy-lock>清空记录</button>
+            ${switchHtml('sw-emoji-history', cfg.emoji_history, '记住常用 Emoji')}
+          </div>
+        </div>
+        <div class="row row-interactive has-sub" data-goto-page="1">
+          <div class="row-main">
+            <div class="row-title-line"><span class="row-title">模糊音</span>${helpBtnHtml(2, '模糊音')}</div>
+            <div class="row-sub">拼音不完全准确时，也能找到读音相近的字</div>
+          </div>
+          <div class="row-end">
+            <span class="nav-value"><span id="home-fuzzy-summary">${fuzzySummary}</span>${SVG.chevronRight}</span>
+          </div>
+        </div>
+      </div>
+      <h2 class="section-heading">用词习惯</h2>
+      <div class="card card-clipped">
+        <div class="row row-interactive has-sub" data-toggle="learning">
+          <div class="row-main">
+            <div class="row-title-line"><span class="row-title">本地词频学习</span>${helpBtnHtml(3, '本地词频学习')}</div>
+            <div class="row-sub">让常选的词排在前面</div>
+          </div>
+          <div class="row-end">${switchHtml('sw-learning', cfg.learning, '本地词频学习')}</div>
+        </div>
+        <div class="row row-interactive has-sub" id="row-phrases">
+          <div class="row-main">
+            <div class="row-title-line"><span class="row-title">自定义短语</span></div>
+            <div class="row-sub">输入简码，快速打出常用内容</div>
+          </div>
+          <div class="row-end">
+            <span class="nav-value"><span id="home-phrases-count">${appState.phrasesCount} 条</span>${SVG.chevronRight}</span>
+          </div>
+        </div>
+      </div>
+      <div class="page-footer">
+        <button class="btn btn-link" id="btn-reload-engine" type="button" data-busy-lock>重新加载</button>
+        <button class="btn btn-link" id="btn-reset-settings" type="button" data-busy-lock>恢复默认设置</button>
+      </div>`;
+  }
+
+  if (pageIndex === 1) {
+    const fCount = fuzzyEnabledCount(cfg);
+    const masterSub = cfg.fuzzy
+      ? fCount === 0
+        ? '请选择下方需要启用的读音组'
+        : `已开启 ${fCount} 组，关闭后保留选择`
+      : '请先打开总开关，再选择下方读音组';
+    return `${header}
+      <h2 class="section-heading">总开关</h2>
+      <div class="card card-clipped">
+        <div class="row row-interactive has-sub" data-toggle="fuzzy">
+          <div class="row-main">
+            <div class="row-title-line"><span class="row-title">启用模糊音</span>${helpBtnHtml(2, '模糊音')}</div>
+            <div class="row-sub" id="fuzzy-master-sub">${masterSub}</div>
+          </div>
+          <div class="row-end">${switchHtml('sw-fuzzy', cfg.fuzzy, '启用模糊音')}</div>
+        </div>
+      </div>
+      <h2 class="section-heading">容易混淆的读音</h2>
+      <div class="card card-clipped">
+        ${FUZZY_GROUPS.map(
+          (g) => `<div class="row has-sub${cfg.fuzzy ? ' row-interactive' : ' is-disabled'}" data-fuzzy-row="${g.key}" data-toggle="${g.key}">
+            <div class="row-main">
+              <div class="row-title-line"><span class="row-title">${g.title}</span></div>
+              <div class="row-sub">${g.sub}</div>
+            </div>
+            <div class="row-end">
+              <span class="example-pill">${g.example}</span>
+              ${switchHtml(`sw-${g.key}`, cfg[g.key], g.title, !cfg.fuzzy)}
+            </div>
+          </div>`,
+        ).join('')}
+      </div>
+      <p class="page-note">建议只开启常混淆的组，以减少无关候选。</p>`;
+  }
+
+  if (pageIndex === 2) {
+    const font = Math.min(22, Math.max(14, Number(cfg.font) || 16));
+    return `${header}
+      <h2 class="section-heading">候选栏</h2>
+      <div class="card">
+        <div class="row">
+          <div class="row-main"><div class="row-title-line"><span class="row-title">每页候选</span></div></div>
+          <div class="row-end">${renderDropdownHtml('page', '每页候选', cfg.page, DROPDOWN_CONFIGS.page.options)}</div>
+        </div>
+        <div class="row">
+          <div class="row-main"><div class="row-title-line"><span class="row-title">文字大小</span></div></div>
+          <div class="row-end">${renderDropdownHtml('font', '文字大小', font, DROPDOWN_CONFIGS.font.options)}</div>
+        </div>
+        <div class="row">
+          <div class="row-main"><div class="row-title-line"><span class="row-title">颜色</span></div></div>
+          <div class="row-end">${renderDropdownHtml('theme', '颜色', cfg.theme, DROPDOWN_CONFIGS.theme.options)}</div>
+        </div>
+      </div>
+      <h2 class="section-heading">效果预览</h2>
+      <div class="card preview-card">
+        <div class="preview-stage" id="preview-stage" style="font-size: ${font}px;">
+          <div class="preview-preedit">shi</div>
+          <div class="preview-candidates" id="preview-candidates">${renderPreviewCandidatesHtml()}</div>
+        </div>
+      </div>`;
+  }
+
+  return `${header}
+    <div class="dropzone${appState.dragActive ? ' is-drag-over' : ''}" id="books-dropzone">
+      <div class="icon-tile">${SVG.upload}</div>
+      <div class="row-main">
+        <div class="row-title-line"><span class="row-title">拖放词库文件到这里</span>${helpBtnHtml(4, '导入词库')}</div>
+        <div class="row-sub">支持 TXT、TSV，可一次选择多个文件</div>
+      </div>
+      <button class="btn btn-primary" id="btn-import-books" type="button" data-busy-lock>选择文件</button>
+    </div>
+    <div class="books-toolbar">
+      <span class="books-toolbar-title" id="books-count-title">导入记录 · ${appState.records.length}</span>
+      <button class="btn btn-link" id="btn-export-learning" type="button" data-busy-lock>导出学习记录</button>
+      <button class="btn btn-link" id="btn-export-merged" type="button" data-busy-lock>导出合并词库</button>
+    </div>
+    <div class="card card-clipped" id="books-records-card">${renderBooksRowsHtml()}</div>`;
+}
+
+function renderBooksRowsHtml() {
+  if (!appState.records.length) {
+    return '<div class="empty-row">暂无记录，选择文件后可在这里查看导入情况。</div>';
+  }
+  return appState.records
+    .map((r, idx) => {
+      const ok = r.count > 0 && !r.error;
+      const badge = ok
+        ? '<span class="status-badge is-ok">已导入</span>'
+        : '<span class="status-badge is-warn">未导入</span>';
+      return `<div class="row has-sub">
+        <div class="icon-tile">${SVG.book}</div>
+        <div class="row-main">
+          <div class="row-title-line"><span class="row-title" title="${esc(r.name)}">${esc(r.name)}</span></div>
+          <div class="row-sub">${esc(r.date)} · ${Number(r.count || 0).toLocaleString('zh-CN')} 条</div>
+        </div>
+        <div class="row-end">
+          ${badge}
+          <button class="btn btn-link" type="button" data-book-detail="${idx}">详情</button>
+          <button class="btn btn-danger-text" type="button" data-book-delete="${idx}" data-busy-lock>删除</button>
+        </div>
+      </div>`;
+    })
+    .join('');
+}
+
+function setSwitchVisual(id, on, disabled) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.classList.toggle('is-on', Boolean(on));
+  el.setAttribute('aria-checked', String(Boolean(on)));
+  if (disabled !== undefined) {
+    el.disabled = Boolean(disabled);
+  }
+}
+
+function syncActivePageInPlace() {
+  const cfg = appState.settings;
+  if (appState.activePage === 0) {
+    setSwitchVisual('sw-remember', cfg.remember);
+    setSwitchVisual('sw-punct', cfg.chinese_punctuation);
+    setSwitchVisual('sw-emoji-picker', cfg.emoji_picker);
+    setSwitchVisual('sw-emoji-history', cfg.emoji_history);
+    setSwitchVisual('sw-learning', cfg.learning);
+    const fuzzyEl = $('home-fuzzy-summary');
+    if (fuzzyEl) fuzzyEl.textContent = cfg.fuzzy ? `已开启 ${fuzzyEnabledCount(cfg)} 组` : '关闭';
+    const phrEl = $('home-phrases-count');
+    if (phrEl) phrEl.textContent = `${appState.phrasesCount} 条`;
+  } else if (appState.activePage === 1) {
+    setSwitchVisual('sw-fuzzy', cfg.fuzzy);
+    const fCount = fuzzyEnabledCount(cfg);
+    const subEl = $('fuzzy-master-sub');
+    if (subEl) {
+      subEl.textContent = cfg.fuzzy
+        ? fCount === 0
+          ? '请选择下方需要启用的读音组'
+          : `已开启 ${fCount} 组，关闭后保留选择`
+        : '请先打开总开关，再选择下方读音组';
+    }
+    for (const g of FUZZY_GROUPS) {
+      setSwitchVisual(`sw-${g.key}`, cfg[g.key], !cfg.fuzzy);
+      const row = els.pageViewport.querySelector(`[data-fuzzy-row="${g.key}"]`);
+      if (row) {
+        row.classList.toggle('row-interactive', Boolean(cfg.fuzzy));
+        row.classList.toggle('is-disabled', !cfg.fuzzy);
+      }
+    }
+  } else if (appState.activePage === 2) {
+    const font = Math.min(22, Math.max(14, Number(cfg.font) || 16));
+    const stage = $('preview-stage');
+    if (stage) stage.style.fontSize = `${font}px`;
+    const candBox = $('preview-candidates');
+    if (candBox) candBox.innerHTML = renderPreviewCandidatesHtml();
+    syncDropdownUI('page', cfg.page);
+    syncDropdownUI('font', font);
+    syncDropdownUI('theme', cfg.theme);
+  } else if (appState.activePage === 3) {
+    const dz = $('books-dropzone');
+    if (dz) dz.classList.toggle('is-drag-over', appState.dragActive);
+    const title = $('books-count-title');
+    if (title) title.textContent = `导入记录 · ${appState.records.length}`;
+    const card = $('books-records-card');
+    if (card) card.innerHTML = renderBooksRowsHtml();
+  }
+  updateBusyUI();
+}
+
+function renderPage(animate = true) {
+  closeAllDropdowns();
+  els.pageViewport.classList.remove('is-entering');
+  els.pageViewport.innerHTML = buildPageHtml(appState.activePage);
+  if (animate) {
+    void els.pageViewport.offsetWidth;
+    els.pageViewport.classList.add('is-entering');
+  }
+  updateNavIndicator();
+  updateBusyUI();
+}
+
+function navigateTo(pageIndex) {
+  const next = Number(pageIndex);
+  if (Number.isNaN(next) || next < 0 || next > 3) return;
+  if (next === appState.activePage) return;
+  appState.activePage = next;
+  els.main.scrollTop = 0;
+  renderPage(true);
+  if (next === 3) {
+    post({ type: 'loadBooks' });
+  }
+}
+
+// Custom Dropdown Interaction
+function closeAllDropdowns(returnFocus = false) {
+  if (!appState.openDropdown) return;
+  const openEl = els.pageViewport.querySelector(`.dropdown[data-dropdown="${appState.openDropdown}"]`);
+  if (openEl) {
+    openEl.classList.remove('is-open');
+    const trigger = openEl.querySelector('.dropdown-trigger');
+    if (trigger) {
+      trigger.setAttribute('aria-expanded', 'false');
+      if (returnFocus) trigger.focus();
+    }
+  }
+  appState.openDropdown = null;
+}
+
+function syncDropdownUI(key, value) {
+  const box = els.pageViewport.querySelector(`.dropdown[data-dropdown="${key}"]`);
+  if (!box) return;
+  const cfg = DROPDOWN_CONFIGS[key];
+  const opt = cfg.options.find((o) => String(o.value) === String(value)) || cfg.options[0];
+  const labelEl = box.querySelector('.dropdown-label');
+  if (labelEl) labelEl.textContent = opt.label;
+  box.querySelectorAll('.dropdown-option').forEach((btn, idx) => {
+    const label = cfg.options[idx]?.label ?? btn.textContent.trim();
+    const selected = btn.dataset.value === String(value);
+    btn.classList.toggle('is-selected', selected);
+    btn.setAttribute('aria-selected', String(selected));
+    btn.innerHTML = `<span>${esc(label)}</span>${selected ? SVG.check : ''}`;
+  });
+}
+
+function openDropdownMenu(key) {
+  if (appState.openDropdown === key) {
+    closeAllDropdowns();
+    return;
+  }
+  closeAllDropdowns();
+  const box = els.pageViewport.querySelector(`.dropdown[data-dropdown="${key}"]`);
+  if (!box) return;
+  appState.openDropdown = key;
+  box.classList.add('is-open');
+  const trigger = box.querySelector('.dropdown-trigger');
+  trigger?.setAttribute('aria-expanded', 'true');
+  const options = [...box.querySelectorAll('.dropdown-option')];
+  options.forEach((o) => o.classList.remove('is-focused'));
+  const selected = options.find((o) => o.classList.contains('is-selected')) || options[0];
+  if (selected) {
+    selected.classList.add('is-focused');
+    selected.focus();
+  }
+}
+
+function selectDropdownValue(key, rawValue) {
+  const cfg = DROPDOWN_CONFIGS[key];
+  if (!cfg) return;
+  const parsed = cfg.parse(rawValue);
+  closeAllDropdowns(true);
+  if (appState.settings[key] === parsed) return;
+  if (key === 'page') {
+    appState.previewSelected = Math.min(appState.previewSelected, parsed - 1);
+  }
+  commitSettings({ [key]: parsed });
+}
+
+// Modal System (Frosted glass + animated open/close)
+let modalCloseTimer = null;
+
+function closeModal(immediate = false) {
+  if (!appState.modal && els.modalBackdrop.hidden) return;
+  appState.modal = null;
+  if (modalCloseTimer) {
+    clearTimeout(modalCloseTimer);
+    modalCloseTimer = null;
+  }
+  if (immediate) {
+    els.modalBackdrop.classList.remove('is-open');
+    els.modalBackdrop.hidden = true;
+    els.modalDialog.innerHTML = '';
+    return;
+  }
+  els.modalBackdrop.classList.remove('is-open');
+  modalCloseTimer = setTimeout(() => {
+    els.modalBackdrop.hidden = true;
+    els.modalDialog.innerHTML = '';
+    modalCloseTimer = null;
+  }, 170);
+}
+
+function presentModal(modalState, html, sizeClass = '') {
+  if (modalCloseTimer) {
+    clearTimeout(modalCloseTimer);
+    modalCloseTimer = null;
+  }
+  appState.modal = modalState;
+  els.modalDialog.className = `modal-dialog${sizeClass ? ` ${sizeClass}` : ''}`;
+  els.modalDialog.innerHTML = html;
+  els.modalBackdrop.hidden = false;
+  void els.modalBackdrop.offsetWidth;
+  els.modalBackdrop.classList.add('is-open');
+  requestAnimationFrame(() => {
+    const autoFocus = els.modalDialog.querySelector('[data-autofocus]');
+    (autoFocus || els.modalDialog).focus();
+  });
+}
+
+function openHelpModal(helpIndex) {
+  const item = HELP[helpIndex];
+  if (!item) return;
+  const isLearning = helpIndex === 3;
+  const pathSection = isLearning
+    ? `<div class="path-box">
+        <div class="path-label">${appState.learningExists ? '词频保存位置' : '词频保存位置 · 尚未生成'}</div>
+        <div class="selectable-path">${formatPathBreaks(appState.learningLocation || '未获取')}</div>
+      </div>`
+    : '';
+  const actionsHtml = isLearning
+    ? `<button class="btn btn-soft" type="button" data-modal-action="open-learning">打开文件夹</button>
+       <button class="btn btn-soft" type="button" data-modal-action="copy-learning">复制路径</button>
+       <span class="modal-actions-spacer"></span>
+       <button class="btn btn-primary" type="button" data-modal-close data-autofocus>知道了</button>`
+    : `<span class="modal-actions-spacer"></span>
+       <button class="btn btn-primary" type="button" data-modal-close data-autofocus>知道了</button>`;
+
+  presentModal(
+    { kind: 'help', helpIndex },
+    `<h3 class="modal-title">${esc(item.title)}</h3>
+     <p class="modal-body">${esc(item.body)}</p>
+     ${pathSection}
+     <div class="modal-actions">${actionsHtml}</div>`,
+    isLearning ? 'modal-wide' : '',
+  );
+}
+
+function openConfirmModal({ kind, title, body, confirmLabel, danger = false, onConfirm }) {
+  presentModal(
+    { kind, onConfirm },
+    `<h3 class="modal-title">${esc(title)}</h3>
+     <p class="modal-body">${esc(body)}</p>
+     <div class="modal-actions">
+       <span class="modal-actions-spacer"></span>
+       <button class="btn btn-soft" type="button" data-modal-close>取消</button>
+       <button class="btn ${danger ? 'btn-danger-solid' : 'btn-primary'}" type="button" data-modal-confirm data-busy-lock data-autofocus>${esc(confirmLabel)}</button>
+     </div>`,
+  );
+}
+
+function openBookDetailsModal(index) {
+  const r = appState.records[index];
+  if (!r) return;
+  const detailText = r.error ? r.error : '文件内重复或格式无效的行会跳过。';
+  presentModal(
+    { kind: 'book-details' },
+    `<h3 class="modal-title">导入详情</h3>
+     <p class="modal-body">${esc(r.name)}\n${esc(r.date)}\n已导入 ${r.count} 条，跳过 ${r.skipped} 行。\n${esc(detailText)}</p>
+     <div class="modal-actions">
+       <span class="modal-actions-spacer"></span>
+       <button class="btn btn-primary" type="button" data-modal-close data-autofocus>知道了</button>
+     </div>`,
+  );
+}
+
+// Custom Phrases Modal Editor
+function validatePhraseRows(items) {
+  const conflictSet = new Set();
+  const invalidCodeSet = new Set();
+  const invalidTextSet = new Set();
+  const seen = new Map();
+  let firstError = '';
+
+  for (let i = 0; i < items.length; i++) {
+    const code = items[i].code.trim();
+    const text = items[i].text.trim();
+    if (!code && !text) continue;
+
+    if (!code) {
+      invalidCodeSet.add(i);
+      if (!firstError) firstError = `第 ${i + 1} 行：请填写字母简码。`;
+      continue;
+    }
+    if (!/^[A-Za-z]+$/.test(code) || utf8Bytes(code) > 180) {
+      invalidCodeSet.add(i);
+      if (!firstError) firstError = `第 ${i + 1} 行：简码仅允许英文字母且不超过 180 字节。`;
+    }
+    if (!text) {
+      invalidTextSet.add(i);
+      if (!firstError) firstError = `第 ${i + 1} 行：请填写短语内容。`;
+    } else if (utf8Bytes(text) >= 512 || /[\r\n\0]/.test(text)) {
+      invalidTextSet.add(i);
+      if (!firstError) firstError = `第 ${i + 1} 行：短语内容须小于 512 字节且不含换行。`;
+    }
+    if (/^[A-Za-z]+$/.test(code)) {
+      if (seen.has(code)) {
+        const firstIdx = seen.get(code);
+        conflictSet.add(firstIdx);
+        conflictSet.add(i);
+        if (!firstError) {
+          firstError = `第 ${firstIdx + 1} 行与第 ${i + 1} 行的简码「${code}」重复，请修改后再保存。`;
+        }
+      } else {
+        seen.set(code, i);
+      }
+    }
+  }
+  return { conflictSet, invalidCodeSet, invalidTextSet, error: firstError };
+}
+
+function isPhrasesDirty() {
+  const m = appState.modal;
+  if (!m || m.kind !== 'phrases' || m.loading || m.tooLarge || m.loadError) return false;
+  const current = JSON.stringify(
+    m.items
+      .map((x) => ({ code: x.code.trim(), text: x.text.trim() }))
+      .filter((x) => x.code || x.text),
+  );
+  return current !== m.initialItemsJson;
+}
+
+function requestCloseModal(explicitCancel = false) {
+  const m = appState.modal;
+  if (!explicitCancel && m?.kind === 'phrases' && isPhrasesDirty()) {
+    if (!m.discardConfirm) {
+      m.discardConfirm = true;
+      renderPhrasesModalBody();
+      return;
+    }
+  }
+  closeModal();
+}
+
+function openPhrasesModal() {
+  presentModal(
+    {
+      kind: 'phrases',
+      loading: true,
+      saving: false,
+      tooLarge: false,
+      loadError: '',
+      path: '',
+      items: [],
+      initialItemsJson: '[]',
+      discardConfirm: false,
+      serverError: '',
+      serverConflicts: [],
+    },
+    `<h3 class="modal-title">自定义短语</h3>
+     <div class="phrases-loading"><span class="spinner"></span><span>正在读取短语配置…</span></div>
+     <div class="modal-actions">
+       <span class="modal-actions-spacer"></span>
+       <button class="btn btn-soft" type="button" data-modal-close>取消</button>
+     </div>`,
+    'modal-phrases',
+  );
+  post({ type: 'loadPhrases' });
+}
+
+function renderPhrasesModalBody() {
+  const m = appState.modal;
+  if (!m || m.kind !== 'phrases') return;
+
+  if (m.tooLarge) {
+    els.modalDialog.innerHTML = `
+      <h3 class="modal-title">自定义短语</h3>
+      <div class="phrases-notice-card">
+        当前短语文件体积较大（超过内置表格编辑器 30,000 字符安全上限）或包含特殊字节，建议使用系统默认文本编辑器打开编辑。
+      </div>
+      ${
+        m.path
+          ? `<div class="path-box"><div class="path-label">短语文件位置</div><div class="selectable-path">${formatPathBreaks(m.path)}</div></div>`
+          : ''
+      }
+      <div class="modal-actions">
+        <span class="modal-actions-spacer"></span>
+        <button class="btn btn-soft" type="button" data-modal-close>关闭</button>
+        <button class="btn btn-primary" type="button" data-phrase-action="external" data-autofocus>用系统编辑器打开</button>
+      </div>`;
+    return;
+  }
+
+  if (m.loadError) {
+    els.modalDialog.innerHTML = `
+      <h3 class="modal-title">自定义短语</h3>
+      <div class="phrases-error-banner">${esc(m.loadError)}</div>
+      <div class="modal-actions">
+        <button class="btn btn-link" type="button" data-phrase-action="external">用系统编辑器打开</button>
+        <span class="modal-actions-spacer"></span>
+        <button class="btn btn-soft" type="button" data-modal-close>关闭</button>
+      </div>`;
+    return;
+  }
+
+  const nonEmptyCount = m.items.filter((x) => x.code.trim() || x.text.trim()).length;
+  const check = validatePhraseRows(m.items);
+  const conflictSet = new Set([...check.conflictSet, ...(m.serverConflicts || [])]);
+  const errorMsg = m.serverError || check.error;
+
+  const listHtml = m.items.length
+    ? `<div class="phrases-table-head"><span>#</span><span>简码（英文字母）</span><span>短语内容</span><span></span></div>
+       <div class="phrases-scroll" id="phrases-scroll">
+         ${m.items
+           .map((item, idx) => {
+             const isConflict = conflictSet.has(idx);
+             const badCode = isConflict || check.invalidCodeSet.has(idx);
+             const badText = check.invalidTextSet.has(idx);
+             return `<div class="phrase-row${isConflict ? ' is-conflict' : ''}" data-phrase-idx="${idx}">
+               <span class="phrase-line-num">${idx + 1}</span>
+               <input class="field-input is-code${badCode ? ' is-invalid' : ''}" type="text" maxlength="180" spellcheck="false" autocomplete="off" placeholder="如 dz" value="${esc(item.code)}" data-phrase-field="code" data-idx="${idx}">
+               <input class="field-input${badText ? ' is-invalid' : ''}" type="text" maxlength="511" autocomplete="off" placeholder="如 我的常用地址" value="${esc(item.text)}" data-phrase-field="text" data-idx="${idx}">
+               <button class="phrase-del-btn" type="button" title="删除此行" aria-label="删除第 ${idx + 1} 行" data-phrase-delete="${idx}">${SVG.trash}</button>
+             </div>`;
+           })
+           .join('')}
+       </div>`
+    : `<div class="phrases-empty">
+         <div class="phrases-empty-title">还没有自定义短语</div>
+         <div class="phrases-empty-sub">添加简码与对应短语后，输入简码即可在候选栏快速上屏。</div>
+         <button class="btn btn-soft" type="button" data-phrase-action="add-sample">添加示例行（dz → 我的常用地址）</button>
+       </div>`;
+
+  els.modalDialog.innerHTML = `
+    <h3 class="modal-title">自定义短语</h3>
+    <p class="modal-body">简码仅支持英文字母且不可重复，保存时自动保留原文件中的 # 注释行。</p>
+    <div class="phrases-toolbar">
+      <span class="phrases-count" id="phrases-count-text">共 ${nonEmptyCount} 条有效短语</span>
+      <button class="btn btn-soft" type="button" data-phrase-action="add">+ 新增短语</button>
+    </div>
+    ${listHtml}
+    <div class="phrases-error-banner" id="phrases-error-banner" ${errorMsg || m.discardConfirm ? '' : 'hidden'}>
+      ${
+        m.discardConfirm
+          ? '<span>有未保存的短语更改，是否放弃修改？</span> <button class="btn btn-link" type="button" data-phrase-action="keep">继续编辑</button> <button class="btn btn-danger-text" type="button" data-modal-close>放弃更改</button>'
+          : esc(errorMsg)
+      }
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-link" type="button" data-phrase-action="external">用系统编辑器打开</button>
+      <span class="modal-actions-spacer"></span>
+      <button class="btn btn-soft" type="button" data-modal-close>取消</button>
+      <button class="btn btn-primary" id="btn-save-phrases" type="button" data-phrase-action="save"${m.saving ? ' disabled' : ''}>${m.saving ? '保存中…' : '保存'}</button>
+    </div>`;
+}
+
+function updatePhrasesValidationLive() {
+  const m = appState.modal;
+  if (!m || m.kind !== 'phrases') return;
+  m.serverError = '';
+  m.serverConflicts = [];
+  m.discardConfirm = false;
+  const check = validatePhraseRows(m.items);
+  const nonEmptyCount = m.items.filter((x) => x.code.trim() || x.text.trim()).length;
+  const countEl = $('phrases-count-text');
+  if (countEl) countEl.textContent = `共 ${nonEmptyCount} 条有效短语`;
+
+  els.modalDialog.querySelectorAll('.phrase-row').forEach((row) => {
+    const idx = Number(row.dataset.phraseIdx);
+    const isConflict = check.conflictSet.has(idx);
+    row.classList.toggle('is-conflict', isConflict);
+    const codeInput = row.querySelector('[data-phrase-field="code"]');
+    const textInput = row.querySelector('[data-phrase-field="text"]');
+    codeInput?.classList.toggle('is-invalid', isConflict || check.invalidCodeSet.has(idx));
+    textInput?.classList.toggle('is-invalid', check.invalidTextSet.has(idx));
+  });
+
+  const banner = $('phrases-error-banner');
+  if (banner) {
+    banner.hidden = !check.error;
+    banner.textContent = check.error;
+  }
+}
+
+function appendPhraseRow(sample = false) {
+  const m = appState.modal;
+  if (!m || m.kind !== 'phrases') return;
+  m.serverError = '';
+  m.serverConflicts = [];
+  m.discardConfirm = false;
+  m.items.push(sample ? { code: 'dz', text: '我的常用地址' } : { code: '', text: '' });
+  renderPhrasesModalBody();
+  const scrollBox = $('phrases-scroll');
+  if (scrollBox) scrollBox.scrollTop = scrollBox.scrollHeight;
+  const lastIdx = m.items.length - 1;
+  const target = els.modalDialog.querySelector(
+    `[data-phrase-field="${sample ? 'text' : 'code'}"][data-idx="${lastIdx}"]`,
+  );
+  target?.focus();
+}
+
+function submitPhrases() {
+  const m = appState.modal;
+  if (!m || m.kind !== 'phrases' || m.saving) return;
+  const check = validatePhraseRows(m.items);
+  if (check.error) {
+    updatePhrasesValidationLive();
+    return;
+  }
+  m.saving = true;
+  m.discardConfirm = false;
+  renderPhrasesModalBody();
+  post({ type: 'savePhrases', items: m.items.map((x) => ({ code: x.code, text: x.text })) });
+}
+
+// Event Listeners: Titlebar & Sidebar
+els.logo.addEventListener('error', () => {
+  els.logo.style.display = 'none';
+});
+
+els.titlebar.addEventListener('mousedown', (e) => {
+  if (e.button !== 0) return;
+  if (e.target.closest('[data-no-drag], button')) return;
+  if (e.detail === 2) {
+    post({ type: 'window', cmd: 'toggleMaximize' });
+  } else if (e.detail === 1) {
+    post({ type: 'window', cmd: 'drag' });
+  }
+});
+
+els.winMin.addEventListener('click', () => post({ type: 'window', cmd: 'minimize' }));
+els.winMax.addEventListener('click', () => post({ type: 'window', cmd: 'toggleMaximize' }));
+els.winClose.addEventListener('click', () => post({ type: 'window', cmd: 'close' }));
+
+els.nav.addEventListener('click', (e) => {
+  const btn = e.target.closest('.nav-item');
+  if (btn) navigateTo(btn.dataset.page);
+});
+
+els.btnCheckUpdate.addEventListener('click', () => post({ type: 'checkUpdate' }));
+
+// Page Delegated Interactions
+els.pageViewport.addEventListener('click', (e) => {
+  const helpBtn = e.target.closest('[data-help]');
+  if (helpBtn) {
+    e.stopPropagation();
+    openHelpModal(Number(helpBtn.dataset.help));
+    return;
+  }
+
+  if (e.target.closest('#btn-clear-emoji')) {
+    e.stopPropagation();
+    openConfirmModal({
+      kind: 'confirm-clear-emoji',
+      title: '清空常用 Emoji 记录？',
+      body: '清空后无法恢复。不会影响本地词频学习或导入的词库。',
+      confirmLabel: '清空记录',
+      danger: true,
+      onConfirm: () => post({ type: 'clearEmojiHistory' }),
+    });
+    return;
+  }
+
+  if (e.target.closest('#btn-reload-engine')) {
+    post({ type: 'reloadEngine' });
+    return;
+  }
+
+  if (e.target.closest('#btn-reset-settings')) {
+    openConfirmModal({
+      kind: 'confirm-reset',
+      title: '恢复默认设置？',
+      body: '输入习惯、模糊音和候选外观将恢复默认值。词库和自定义短语会保留。',
+      confirmLabel: '恢复默认',
+      danger: false,
+      onConfirm: () => post({ type: 'resetSettings' }),
+    });
+    return;
+  }
+
+  if (e.target.closest('#row-phrases')) {
+    openPhrasesModal();
+    return;
+  }
+
+  const gotoBtn = e.target.closest('[data-goto-page]');
+  if (gotoBtn) {
+    navigateTo(gotoBtn.dataset.gotoPage);
+    return;
+  }
+
+  const ddOption = e.target.closest('.dropdown-option');
+  if (ddOption) {
+    const box = ddOption.closest('.dropdown');
+    if (box) selectDropdownValue(box.dataset.dropdown, ddOption.dataset.value);
+    return;
+  }
+
+  const ddTrigger = e.target.closest('.dropdown-trigger');
+  if (ddTrigger) {
+    e.stopPropagation();
+    const box = ddTrigger.closest('.dropdown');
+    if (box) openDropdownMenu(box.dataset.dropdown);
+    return;
+  }
+
+  const candItem = e.target.closest('.cand-item');
+  if (candItem) {
+    appState.previewSelected = Number(candItem.dataset.candIdx) || 0;
+    syncActivePageInPlace();
+    return;
+  }
+
+  if (e.target.closest('#btn-import-books')) {
+    post({ type: 'importBooks' });
+    return;
+  }
+  if (e.target.closest('#btn-export-learning')) {
+    post({ type: 'exportBooks', learning: true });
+    return;
+  }
+  if (e.target.closest('#btn-export-merged')) {
+    post({ type: 'exportBooks', learning: false });
+    return;
+  }
+
+  const detailBtn = e.target.closest('[data-book-detail]');
+  if (detailBtn) {
+    openBookDetailsModal(Number(detailBtn.dataset.bookDetail));
+    return;
+  }
+
+  const deleteBtn = e.target.closest('[data-book-delete]');
+  if (deleteBtn) {
+    const rec = appState.records[Number(deleteBtn.dataset.bookDelete)];
+    if (!rec) return;
+    openConfirmModal({
+      kind: 'confirm-delete-book',
+      title: '删除这条导入记录？',
+      body: `${rec.name}\n将移除此来源的 ${rec.count} 条词条，其他词库和原文件不受影响。`,
+      confirmLabel: '删除',
+      danger: true,
+      onConfirm: () => post({ type: 'deleteBook', id: rec.id }),
+    });
+    return;
+  }
+
+  const toggleRow = e.target.closest('[data-toggle]');
+  if (toggleRow) {
+    const key = toggleRow.dataset.toggle;
+    if (toggleRow.classList.contains('is-disabled')) return;
+    commitSettings({ [key]: !appState.settings[key] });
+  }
+});
+
+// Dropdown Keyboard Navigation
+els.pageViewport.addEventListener('keydown', (e) => {
+  const trigger = e.target.closest('.dropdown-trigger');
+  if (trigger && ['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(e.key)) {
+    e.preventDefault();
+    const box = trigger.closest('.dropdown');
+    if (box) openDropdownMenu(box.dataset.dropdown);
+    return;
+  }
+
+  const cand = e.target.closest('.cand-item');
+  if (cand && (e.key === 'Enter' || e.key === ' ')) {
+    e.preventDefault();
+    appState.previewSelected = Number(cand.dataset.candIdx) || 0;
+    syncActivePageInPlace();
+    return;
+  }
+
+  if (!appState.openDropdown) return;
+  const box = els.pageViewport.querySelector(`.dropdown[data-dropdown="${appState.openDropdown}"]`);
+  if (!box) return;
+  const options = [...box.querySelectorAll('.dropdown-option')];
+  const curIdx = Math.max(
+    0,
+    options.findIndex((o) => o.classList.contains('is-focused')),
+  );
+
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    const nextIdx = (curIdx + (e.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+    options.forEach((o, i) => o.classList.toggle('is-focused', i === nextIdx));
+    options[nextIdx]?.focus();
+  } else if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    const target = options[curIdx];
+    if (target) selectDropdownValue(box.dataset.dropdown, target.dataset.value);
+  } else if (e.key === 'Escape' || e.key === 'Tab') {
+    e.preventDefault();
+    closeAllDropdowns(true);
+  }
+});
+
+// Modal Delegated Events
+els.modalBackdrop.addEventListener('click', (e) => {
+  if (e.target === els.modalBackdrop) {
+    requestCloseModal(false);
+  }
+});
+
+els.modalDialog.addEventListener('click', (e) => {
+  if (e.target.closest('[data-modal-close]')) {
+    closeModal();
+    return;
+  }
+  if (e.target.closest('[data-modal-confirm]')) {
+    const fn = appState.modal?.onConfirm;
+    closeModal();
+    fn?.();
+    return;
+  }
+  const modalAction = e.target.closest('[data-modal-action]');
+  if (modalAction) {
+    const act = modalAction.dataset.modalAction;
+    if (act === 'copy-learning') post({ type: 'copyLearningLocation' });
+    if (act === 'open-learning') post({ type: 'openLearningLocation' });
+    return;
+  }
+  const phraseAction = e.target.closest('[data-phrase-action]');
+  if (phraseAction) {
+    const act = phraseAction.dataset.phraseAction;
+    if (act === 'add') appendPhraseRow(false);
+    else if (act === 'add-sample') appendPhraseRow(true);
+    else if (act === 'save') submitPhrases();
+    else if (act === 'external') post({ type: 'openPhrasesExternal' });
+    else if (act === 'keep' && appState.modal?.kind === 'phrases') {
+      appState.modal.discardConfirm = false;
+      renderPhrasesModalBody();
+    }
+    return;
+  }
+  const delBtn = e.target.closest('[data-phrase-delete]');
+  if (delBtn && appState.modal?.kind === 'phrases') {
+    const idx = Number(delBtn.dataset.phraseDelete);
+    appState.modal.items.splice(idx, 1);
+    appState.modal.serverError = '';
+    appState.modal.serverConflicts = [];
+    renderPhrasesModalBody();
+  }
+});
+
+els.modalDialog.addEventListener('input', (e) => {
+  const input = e.target.closest('[data-phrase-field]');
+  if (!input || appState.modal?.kind !== 'phrases') return;
+  const idx = Number(input.dataset.idx);
+  const field = input.dataset.phraseField;
+  if (appState.modal.items[idx]) {
+    appState.modal.items[idx][field] = input.value;
+    updatePhrasesValidationLive();
+  }
+});
+
+els.modalDialog.addEventListener('keydown', (e) => {
+  const input = e.target.closest('[data-phrase-field]');
+  if (!input || appState.modal?.kind !== 'phrases' || e.key !== 'Enter') return;
+  e.preventDefault();
+  const idx = Number(input.dataset.idx);
+  const field = input.dataset.phraseField;
+  if (field === 'code') {
+    els.modalDialog.querySelector(`[data-phrase-field="text"][data-idx="${idx}"]`)?.focus();
+  } else if (idx === appState.modal.items.length - 1) {
+    appendPhraseRow(false);
+  } else {
+    els.modalDialog.querySelector(`[data-phrase-field="code"][data-idx="${idx + 1}"]`)?.focus();
+  }
+});
+
+// Global Dismissal, Drag-Drop & Resize Sync
+document.addEventListener('click', (e) => {
+  if (appState.openDropdown && !e.target.closest('.dropdown')) {
+    closeAllDropdowns();
+  }
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    if (!els.modalBackdrop.hidden) {
+      e.preventDefault();
+      requestCloseModal(false);
+    } else if (appState.openDropdown) {
+      e.preventDefault();
+      closeAllDropdowns(true);
+    }
+  }
+});
+
+window.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  if (appState.activePage === 3 && !appState.dragActive) {
+    appState.dragActive = true;
+    syncActivePageInPlace();
+  }
+});
+
+window.addEventListener('dragleave', (e) => {
+  if (e.relatedTarget === null && appState.dragActive) {
+    appState.dragActive = false;
+    syncActivePageInPlace();
+  }
+});
+
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  if (appState.dragActive) {
+    appState.dragActive = false;
+    syncActivePageInPlace();
+  }
+});
+
+window.addEventListener('resize', updateNavIndicator);
+
+const colorMedia = window.matchMedia?.('(prefers-color-scheme: dark)');
+colorMedia?.addEventListener?.('change', (e) => {
+  appState.systemDark = e.matches;
+  applyTheme();
+});
+
+// Rust -> Frontend IPC Receiver
+window.__SUYAN_RECEIVE__ = function receive(ev) {
+  if (!ev || typeof ev !== 'object') return;
+  const { type, payload } = ev;
+
+  switch (type) {
+    case 'init':
+    case 'state': {
+      if (!payload) break;
+      if (typeof payload.version === 'string') appState.version = payload.version;
+      if (payload.settings) appState.settings = { ...DEFAULT_SETTINGS, ...payload.settings };
+      if (typeof payload.systemDark === 'boolean') appState.systemDark = payload.systemDark;
+      if (typeof payload.phrasesCount === 'number') appState.phrasesCount = payload.phrasesCount;
+      if (typeof payload.learningLocation === 'string') appState.learningLocation = payload.learningLocation;
+      if (typeof payload.learningExists === 'boolean') appState.learningExists = payload.learningExists;
+      if (Array.isArray(payload.records)) appState.records = payload.records;
+
+      applyTheme();
+      updateVersionLabel();
+      syncActivePageInPlace();
+
+      if (appState.modal?.kind === 'help' && appState.modal.helpIndex === 3) {
+        const labelEl = els.modalDialog.querySelector('.path-label');
+        const pathEl = els.modalDialog.querySelector('.selectable-path');
+        if (labelEl) {
+          labelEl.textContent = appState.learningExists ? '词频保存位置' : '词频保存位置 · 尚未生成';
+        }
+        if (pathEl) {
+          pathEl.innerHTML = formatPathBreaks(appState.learningLocation || '未获取');
+        }
+      }
+      break;
+    }
+    case 'windowState': {
+      appState.maximized = Boolean(payload?.maximized);
+      els.winMax.classList.toggle('is-maximized', appState.maximized);
+      els.winMax.setAttribute('aria-label', appState.maximized ? '还原' : '最大化');
+      els.winMax.setAttribute('title', appState.maximized ? '还原' : '最大化');
+      break;
+    }
+    case 'dragState': {
+      appState.dragActive = Boolean(payload?.active);
+      if (appState.activePage === 3) {
+        syncActivePageInPlace();
+      }
+      break;
+    }
+    case 'busy': {
+      appState.busy = Boolean(payload?.busy);
+      appState.busyMessage = payload?.message || '';
+      updateBusyUI();
+      break;
+    }
+    case 'toast': {
+      showToast(payload?.text || '', payload?.kind || 'info');
+      break;
+    }
+    case 'phrases': {
+      if (appState.modal?.kind !== 'phrases') break;
+      appState.modal.loading = false;
+      appState.modal.tooLarge = Boolean(payload?.tooLarge);
+      appState.modal.loadError = payload?.error || '';
+      appState.modal.path = payload?.path || '';
+      appState.modal.discardConfirm = false;
+      appState.modal.items = Array.isArray(payload?.items)
+        ? payload.items.map((x) => ({ code: String(x.code || ''), text: String(x.text || '') }))
+        : [];
+      appState.modal.initialItemsJson = JSON.stringify(
+        appState.modal.items
+          .map((x) => ({ code: x.code.trim(), text: x.text.trim() }))
+          .filter((x) => x.code || x.text),
+      );
+      renderPhrasesModalBody();
+      break;
+    }
+    case 'phrasesSaved': {
+      if (typeof payload?.phrasesCount === 'number') {
+        appState.phrasesCount = payload.phrasesCount;
+        syncActivePageInPlace();
+      }
+      if (appState.modal?.kind !== 'phrases') break;
+      appState.modal.saving = false;
+      if (payload?.ok) {
+        closeModal();
+      } else {
+        appState.modal.serverError = payload?.error || '保存失败，请检查短语内容。';
+        appState.modal.serverConflicts = Array.isArray(payload?.conflictRows) ? payload.conflictRows : [];
+        renderPhrasesModalBody();
+      }
+      break;
+    }
+  }
+};
+
+// Initial Paint & Ready Handshake
+applyTheme();
+renderPage(false);
+updateVersionLabel();
+requestAnimationFrame(() => {
+  updateNavIndicator();
+  post({ type: 'ready' });
+});

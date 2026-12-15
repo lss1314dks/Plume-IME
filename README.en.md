@@ -8,7 +8,7 @@
 
 [![Version](https://img.shields.io/github/v/release/lss1314dks/Plume-IME?color=0067C0&style=flat-square)](https://github.com/lss1314dks/Plume-IME/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20(x64%20%26%20x86)-0078D6?style=flat-square)](CONTRIBUTING.md)
-[![Stack](https://img.shields.io/badge/built%20with-Rust%20%2B%20GPUI%20%2B%20TSF-EA580C?style=flat-square)](Cargo.toml)
+[![Stack](https://img.shields.io/badge/built%20with-Rust%20%2B%20GPUI%20%2B%20WebView2%20%2B%20TSF-EA580C?style=flat-square)](Cargo.toml)
 [![Engine](https://img.shields.io/badge/engine-librime%201.18.0%20(Patched)-16A34A?style=flat-square)](patches/librime-1.18.0)
 [![Privacy](https://img.shields.io/badge/typing-offline-0F766E?style=flat-square)](SECURITY.md)
 
@@ -18,7 +18,7 @@
 
 <img src="docs/preview-ui.png" width="880" alt="Plume IME Settings Center: Light Input Settings on the left and Dark Candidate Appearance with live preview on the right">
 
-<sub>Native GPUI Settings Center: Light Input Settings (left) and Dark Candidate Appearance with live candidate bar preview (right)</sub>
+<sub>Lightweight Settings Center: Light Input Settings (left) and Dark Candidate Appearance with live preview (right); the candidate popup & Emoji picker remain on native 120 FPS GPUI</sub>
 
 </div>
 
@@ -166,7 +166,7 @@ Full stack sampling data and SHA-256 build checksums (in Chinese): [docs/perform
 
 ### 2. Settings Center
 
-A four-tab desktop Settings app built with [GPUI](https://github.com/zed-industries/zed), supporting Windows HiDPI and Light/Dark themes:
+A standalone four-tab Settings app built with Rust + WebView2 ([tao](https://github.com/tauri-apps/tao) / [wry](https://github.com/tauri-apps/wry), ~`2.25 MB` single binary with statically embedded assets), fully isolated from the resident GPUI candidate popup so typing performance is untouched. Features a custom frameless titlebar, resizable layout, HiDPI & System/Light/Dark themes, smooth spring transitions, and automatic Windows Job Object teardown that terminates all associated WebView2 child processes the moment you close the window:
 
 <div align="center">
 
@@ -180,7 +180,7 @@ A four-tab desktop Settings app built with [GPUI](https://github.com/zed-industr
 
 | Tab / Area | Capabilities |
 | --- | --- |
-| **Input Settings (`输入设置`)** | • **Input habits**: per-app Chinese/English memory, Chinese punctuation toggle, **Emoji Quick Picker toggle**, quick link to Fuzzy Pinyin<br>• **Vocabulary habits**: local frequency learning toggle (click `?` to view, copy, or open the `rime_ice.userdb` folder), built-in **Custom Phrase Editor** with entry count and format checks<br>• Bottom **Reload** and **Reset to Defaults** buttons (reset keeps imported dictionaries and custom phrases) |
+| **Input Settings (`输入设置`)** | • **Input habits**: per-app Chinese/English memory, Chinese punctuation toggle, **Emoji Quick Picker toggle**, **Emoji history toggle & one-click clear**, quick link to Fuzzy Pinyin<br>• **Vocabulary habits**: local frequency learning toggle (click `?` to view, copy, or open the `rime_ice.userdb` folder), embedded **Custom Phrase Table Editor** with entry count, live duplicate-shortcut highlighting, and comment preservation<br>• Bottom **Reload** and **Reset to Defaults** buttons (reset keeps imported dictionaries and custom phrases) |
 | **Fuzzy Pinyin (`模糊音`)** | • **Master toggle**: preserves selected groups when turned off and restores them when re-enabled<br>• Separate toggles for **retroflex** (`z↔zh c↔ch s↔sh`), **nasals** (`an↔ang en↔eng in↔ing`), and **n/l** (`n↔l`) with examples; exact matches always rank first |
 | **Appearance (`候选外观`)** | • **5–9** candidates per page, **14–22 px** font size, **System / Light / Dark** themes<br>• Live candidate bar preview underneath that updates immediately |
 | **Dictionaries (`词库管理`)** | • Drag-and-drop or batch-select UTF-8 `.txt` / `.tsv` files (up to 16 MB each); plain word lists auto-generate Pinyin, and polyphones support `word<Tab>pinyin` or Rime export format<br>• Stored independently per source under `imports/` with entry count, skipped lines, date, and safe deletion (original files and other dictionaries stay untouched)<br>• One-click **Export Learned Vocabulary** (Rime format) or **Export Merged Dictionaries** (deduplicated) |
@@ -272,7 +272,8 @@ rustup target add i686-pc-windows-msvc
 | [`platforms/tsf/`](platforms/tsf/src) | Windows x64/x86 TSF component: key handling, inline composition, caret anchoring, language bar icons |
 | [`crates/core/`](crates/core/src) | Shared IPC protocol, tiered timeouts, peer process verification, settings, imported dictionary store (`dictionaries.rs`), candidate benchmark client (`candidate-bench.rs`) |
 | [`crates/engine/`](crates/engine/src) | Input session state machine, C adapter, custom phrase & imported dictionary integration, Emoji catalog & search (`emoji.rs` / `emoji_aliases.rs`), engine benchmark (`verify.rs`) |
-| [`apps/`](apps/src) | `suyan-server` (Broker + GPUI candidate/Emoji popup + `perf.rs` instrumentation), `suyan-settings` (4-tab Settings Center), `suyan-playground` (Practice window) |
+| [`crates/settings/`](crates/settings/src) | Standalone lightweight Settings Center `suyan-settings` (`tao` / `wry` WebView2 shell, embedded UI & IPC, dictionary manager, inline custom phrase table editor, Job Object child-process cleanup on close) |
+| [`apps/`](apps/src) | `suyan-server` (Broker + GPUI candidate/Emoji popup + `perf.rs` instrumentation), `suyan-playground` (Practice window) |
 | [`patches/librime-1.18.0/`](patches/librime-1.18.0) | Two minimal, auditable, reversible `librime 1.18.0` performance patches |
 | [`resources/`](resources) | Rime schemas, developer & mixed-language dicts, feather SVG/ICO icons, third-party notices |
 | [`scripts/`](scripts) | Dependency checks, patched `librime` build, dictionary compilation, sentence comparison, candidate stress test (`stress-candidate.ps1`), updater (`update.ps1`), Microsoft Pinyin migration, packaging |
@@ -284,5 +285,5 @@ rustup target add i686-pc-windows-msvc
 
 - **Docs & Reports**: [User Guide](docs/guide.md) · [Candidate Popup Phase 1 Benchmark (ZH)](docs/performance-candidate-phase1.md) · [Engine Optimization Report (ZH)](docs/performance-optimization-0.1.6.md) · [Baseline Input Verification (ZH)](docs/input-verification-0.1.5.md) · [Changelog](CHANGELOG.md)
 - **Bug Reports**: Open an issue on [GitHub Issues](https://github.com/lss1314dks/Plume-IME/issues) with the target app version, keystrokes, and expected behavior. Use synthetic examples and review [SECURITY.md](SECURITY.md).
-- **Credits**: Built with [librime 1.18.0](https://github.com/rime/librime), [Rime Ice](https://github.com/iDvel/rime-ice), curated entries from [Wanxiang](https://github.com/amzxyz/rime-wanxiang) and [rime-pinyin-simp](https://github.com/rime/rime-pinyin-simp), [GPUI](https://github.com/zed-industries/zed), [windows-rs](https://github.com/microsoft/windows-rs), [pinyin](https://crates.io/crates/pinyin), and [emojis](https://crates.io/crates/emojis). Full attributions are in [NOTICE.md](NOTICE.md).
+- **Credits**: Built with [librime 1.18.0](https://github.com/rime/librime), [Rime Ice](https://github.com/iDvel/rime-ice), curated entries from [Wanxiang](https://github.com/amzxyz/rime-wanxiang) and [rime-pinyin-simp](https://github.com/rime/rime-pinyin-simp), [GPUI](https://github.com/zed-industries/zed), [wry](https://github.com/tauri-apps/wry), [tao](https://github.com/tauri-apps/tao), [windows-rs](https://github.com/microsoft/windows-rs), [pinyin](https://crates.io/crates/pinyin), and [emojis](https://crates.io/crates/emojis). Full attributions are in [NOTICE.md](NOTICE.md).
 - **Licensing**: No open-source license has been assigned to the original code yet; third-party components and dictionaries retain their respective licenses.

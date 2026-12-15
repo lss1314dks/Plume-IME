@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>轻羽输入法设置</title>
+  <script>
+    try {
+      if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+        document.documentElement.dataset.theme = 'dark';
+      }
+    } catch (_) {}
+  </script>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell" id="app">
+    <header class="titlebar" id="titlebar">
+      <div class="titlebar-brand">
+        <img class="titlebar-logo" id="titlebar-logo" src="/logo.svg" alt="" draggable="false">
+        <span class="titlebar-title">轻羽输入法设置</span>
+      </div>
+      <div class="window-controls" data-no-drag>
+        <button class="win-btn" id="win-min" type="button" aria-label="最小化" title="最小化">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+            <path d="M5 10h10"/>
+          </svg>
+        </button>
+        <button class="win-btn" id="win-max" type="button" aria-label="最大化" title="最大化">
+          <svg class="icon-max" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">
+            <rect x="4.5" y="4.5" width="11" height="11" rx="1.5"/>
+          </svg>
+          <svg class="icon-restore" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">
+            <path d="M6.5 6.5V5A1.5 1.5 0 0 1 8 3.5h7A1.5 1.5 0 0 1 16.5 5v7a1.5 1.5 0 0 1-1.5 1.5h-1.5"/>
+            <rect x="3.5" y="6.5" width="10" height="10" rx="1.5"/>
+          </svg>
+        </button>
+        <button class="win-btn win-close" id="win-close" type="button" aria-label="关闭" title="关闭">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round">
+            <path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <aside class="sidebar">
+        <nav class="nav" id="nav" role="tablist" aria-label="设置分类">
+          <div class="nav-indicator" id="nav-indicator" aria-hidden="true"></div>
+          <button class="nav-item is-active" type="button" role="tab" aria-selected="true" data-page="0">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2.5" y="5.5" width="19" height="13" rx="2.5"/>
+              <path d="M6.5 10h1m3 0h1m3 0h1m2.5 0h.5M6.5 14h1m9.5 0h.5M9.5 14h5"/>
+            </svg>
+            <span>输入设置</span>
+          </button>
+          <button class="nav-item" type="button" role="tab" aria-selected="false" data-page="1">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/>
+            </svg>
+            <span>模糊音</span>
+          </button>
+          <button class="nav-item" type="button" role="tab" aria-selected="false" data-page="2">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3.5 18.5 8.5 6l5 12.5M5.3 14.5h6.4M14.5 9.5h6M17.5 9.5v9"/>
+            </svg>
+            <span>候选外观</span>
+          </button>
+          <button class="nav-item" type="button" role="tab" aria-selected="false" data-page="3">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5 18.5V6a2.5 2.5 0 0 1 2.5-2.5H19v13H7.5A2.5 2.5 0 0 0 5 18.5Zm0 0A2.5 2.5 0 0 0 7.5 21H19v-4.5M9 7.5h6.5"/>
+            </svg>
+            <span>词库管理</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <button class="sidebar-update-btn" id="btn-check-update" type="button">
+            <svg class="update-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4"/>
+              <path d="M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4"/>
+            </svg>
+            <span class="update-label">检查更新</span>
+            <svg class="update-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6 3.5 10.5 8 6 12.5"/>
+            </svg>
+          </button>
+          <div class="sidebar-version" id="app-version">轻羽输入法</div>
+        </div>
+      </aside>
+
+      <main class="main" id="main">
+        <div class="page-viewport" id="page-viewport"></div>
+      </main>
+    </div>
+
+    <div class="busy-pill" id="busy-pill" role="status" aria-live="polite" hidden>
+      <span class="spinner" aria-hidden="true"></span>
+      <span class="busy-text" id="busy-text">处理中…</span>
+    </div>
+
+    <div class="toast-host" id="toast-host" aria-live="polite"></div>
+
+    <div class="modal-backdrop" id="modal-backdrop" hidden>
+      <div class="modal-dialog" id="modal-dialog" role="dialog" aria-modal="true" tabindex="-1"></div>
+    </div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
