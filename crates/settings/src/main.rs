@@ -321,7 +321,8 @@ fn handle_ipc_message(
 
     match msg {
         FrontendMsg::Ready => {
-            state.last_maximized = window.is_maximized();
+            state.last_maximized = win32::is_window_maximized(window.hwnd());
+            win32::set_window_corners(window.hwnd(), !state.last_maximized);
             send_event(webview, &state.init_event());
             send_event(
                 webview,
@@ -343,14 +344,13 @@ fn handle_ipc_message(
                 window.set_minimized(true);
             }
             WindowCmd::ToggleMaximize => {
-                let next = !window.is_maximized();
+                let next = !win32::is_window_maximized(window.hwnd());
                 window.set_maximized(next);
-                state.last_maximized = window.is_maximized();
+                win32::set_window_corners(window.hwnd(), !next);
+                state.last_maximized = next;
                 send_event(
                     webview,
-                    &BackendEvent::WindowState(WindowStatePayload {
-                        maximized: state.last_maximized,
-                    }),
+                    &BackendEvent::WindowState(WindowStatePayload { maximized: next }),
                 );
             }
             WindowCmd::Close => return true,
@@ -765,9 +765,10 @@ fn main() {
                 }
                 WindowEvent::Resized(_) => {
                     if let (Some(w), Some(wv)) = (window.as_ref(), webview.as_ref()) {
-                        let max = w.is_maximized();
+                        let max = win32::is_window_maximized(w.hwnd());
                         if max != state.last_maximized {
                             state.last_maximized = max;
+                            win32::set_window_corners(w.hwnd(), !max);
                             send_event(
                                 wv,
                                 &BackendEvent::WindowState(WindowStatePayload { maximized: max }),
@@ -797,7 +798,8 @@ fn main() {
                     UserEvent::ShowFallback => {
                         if !state.shown {
                             state.shown = true;
-                            state.last_maximized = w.is_maximized();
+                            state.last_maximized = win32::is_window_maximized(w.hwnd());
+                            win32::set_window_corners(w.hwnd(), !state.last_maximized);
                             send_event(wv, &state.init_event());
                             send_event(
                                 wv,

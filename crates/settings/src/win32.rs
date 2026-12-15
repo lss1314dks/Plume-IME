@@ -11,7 +11,8 @@ use windows::{
         Graphics::{
             Dwm::{
                 DWM_WINDOW_CORNER_PREFERENCE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-                DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+                DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+                DwmSetWindowAttribute,
             },
             Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow},
         },
@@ -30,8 +31,8 @@ use windows::{
         UI::{
             Shell::ShellExecuteW,
             WindowsAndMessaging::{
-                LoadIconW, MB_ICONERROR, MB_OK, MessageBoxW, SW_SHOWNORMAL, SWP_NOACTIVATE,
-                SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetWindowPos, WM_SETICON,
+                IsZoomed, LoadIconW, MB_ICONERROR, MB_OK, MessageBoxW, SW_SHOWNORMAL,
+                SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetWindowPos, WM_SETICON,
             },
         },
     },
@@ -124,16 +125,32 @@ pub fn set_window_icon(raw_hwnd: isize) {
     }
 }
 
-pub fn apply_dwm_style(raw_hwnd: isize, dark: bool) {
+pub fn is_window_maximized(raw_hwnd: isize) -> bool {
     let hwnd = hwnd_from_isize(raw_hwnd);
+    unsafe { IsZoomed(hwnd).as_bool() }
+}
+
+pub fn set_window_corners(raw_hwnd: isize, rounded: bool) {
+    let hwnd = hwnd_from_isize(raw_hwnd);
+    let corner = if rounded {
+        DWMWCP_ROUND
+    } else {
+        DWMWCP_DONOTROUND
+    };
     unsafe {
-        let corner = DWMWCP_ROUND;
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE,
             (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
             size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
         );
+    }
+}
+
+pub fn apply_dwm_style(raw_hwnd: isize, dark: bool) {
+    let hwnd = hwnd_from_isize(raw_hwnd);
+    set_window_corners(raw_hwnd, !is_window_maximized(raw_hwnd));
+    unsafe {
         let use_dark = BOOL::from(dark);
         let _ = DwmSetWindowAttribute(
             hwnd,

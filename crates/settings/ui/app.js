@@ -1468,6 +1468,7 @@ window.__SUYAN_RECEIVE__ = function receive(ev) {
     }
     case 'windowState': {
       appState.maximized = Boolean(payload?.maximized);
+      document.documentElement.classList.toggle('is-maximized', appState.maximized);
       els.winMax.classList.toggle('is-maximized', appState.maximized);
       els.winMax.setAttribute('aria-label', appState.maximized ? '还原' : '最大化');
       els.winMax.setAttribute('title', appState.maximized ? '还原' : '最大化');
