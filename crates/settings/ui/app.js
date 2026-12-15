@@ -1023,7 +1023,7 @@ function renderPhrasesModalBody() {
   const errorMsg = m.serverError || check.error;
 
   const listHtml = m.items.length
-    ? `<div class="phrases-table-head"><span>#</span><span>简码（英文字母）</span><span>短语内容</span><span></span></div>
+    ? `<div class="phrases-table-head"><span class="phrase-col-num">序号</span><span>简码（英文字母）</span><span>短语内容</span><span></span></div>
        <div class="phrases-scroll" id="phrases-scroll">
          ${m.items
            .map((item, idx) => {

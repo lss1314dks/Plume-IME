@@ -1253,13 +1253,18 @@ input:focus-visible {
 .phrases-table-head {
   margin-top: 10px;
   display: grid;
-  grid-template-columns: 32px 150px 1fr 34px;
+  grid-template-columns: 36px 150px 1fr 34px;
   gap: 8px;
   padding: 0 6px 6px;
   font-size: 12px;
   font-weight: 600;
   color: var(--text-muted);
   border-bottom: 1px solid var(--border-subtle);
+}
+
+.phrases-table-head .phrase-col-num {
+  text-align: center;
+  white-space: nowrap;
 }
 
 .phrases-scroll {
@@ -1274,7 +1279,7 @@ input:focus-visible {
 
 .phrase-row {
   display: grid;
-  grid-template-columns: 32px 150px 1fr 34px;
+  grid-template-columns: 36px 150px 1fr 34px;
   align-items: center;
   gap: 8px;
   padding: 4px 6px;
