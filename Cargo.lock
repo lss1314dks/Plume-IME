@@ -5399,7 +5399,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "suyan"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -5415,7 +5415,7 @@ dependencies = [
 
 [[package]]
 name = "suyan-core"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "serde",
  "serde_json",
@@ -5425,7 +5425,7 @@ dependencies = [
 
 [[package]]
 name = "suyan-engine"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "anyhow",
  "cc",
@@ -5436,7 +5436,7 @@ dependencies = [
 
 [[package]]
 name = "suyan-settings"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "anyhow",
  "pinyin",
@@ -5452,7 +5452,7 @@ dependencies = [
 
 [[package]]
 name = "suyan-tsf"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "suyan-core",
  "windows 0.62.2",

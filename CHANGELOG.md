@@ -1,11 +1,14 @@
 # 更新记录 · Changelog
 
-## 0.1.10
+## 0.1.11
 
 - 设置中心重构为独立轻量 WebView2 应用（核心候选框与 Emoji 面板继续保留 GPUI 120 FPS 原生渲染）：拆分出独立 `crates/settings`（`suyan-settings.exe` Release 体积由 12.68 MB 缩减至 2.25 MB），提供定制无边框圆角标题栏、可缩放窗口、浅/深色即时同步、弹簧微动效、自定义下拉菜单、毛玻璃弹窗、自动消失 Toast、系统文件拖放高亮、全新内嵌式「自定义短语」表格编辑器（实时重复简码双向高亮并保留原 `#` 注释），并在关闭窗口时通过 Windows Job Object 立即回收所有关联 WebView2 子进程，零常驻后台。Rebuilt the Settings Center as a standalone lightweight Rust + WebView2 app (`crates/settings`, shrinking `suyan-settings.exe` from 12.68 MB to 2.25 MB while keeping the 120 FPS GPUI candidate popup & Emoji picker untouched), adding a custom frameless titlebar, resizable layout, instant Light/Dark sync, spring micro-interactions, glassmorphic modals, auto-dismissing toasts, OS drag-and-drop highlighting, an inline Custom Phrase Table Editor with live duplicate-shortcut checks and comment preservation, and Windows Job Object teardown that immediately terminates all associated WebView2 child processes on window close.
-- 新增应用内检查更新与安装流程：设置中心侧栏底部点击「检查更新」即可查询 GitHub Releases 正式版、自动下载安装包并校验 SHA-256，确认后自动安装并重启输入法服务。Added opt-in in-app update checks from the Settings sidebar footer, querying GitHub Releases, verifying installer SHA-256 digests, and launching the upgrade automatically.
-- 引擎热重载分层与 Emoji 历史管理：分离设置重载与词库重载路径，支持在设置中独立开关「记住常用 Emoji」及一键清空常用表情记录；同时修复自定义短语重复简码提示行号。Separated settings reload from dictionary reload in the engine, added a toggle and one-click clear for recent Emoji history in Settings, and improved duplicate-shortcut error diagnostics with both conflicting line numbers.
+- 引擎热重载分层与 Emoji 历史管理：分离设置重载与词库重载路径，支持在设置中独立开关「记住常用 Emoji」及一键清空常用表情记录；同时改进自定义短语重复简码行号诊断。Separated settings reload from dictionary reload in the engine, added a toggle and one-click clear for recent Emoji history in Settings, and improved duplicate-shortcut error diagnostics with both conflicting line numbers.
 - 候选框边界排版与词库验收增强：按可用工作区尺寸自动折行排列长候选并保持 1–9 选词编号顺序完整可见，补充真实词库候选排名与上屏回归测试。Fixed long candidate layout to wrap cleanly within the monitor work area while preserving 1–9 selection indices, and added real-dictionary ranking/commit regression tests.
+
+## 0.1.10
+
+- 新增应用内检查更新与安装流程：设置中心侧栏底部点击「检查更新」即可查询 GitHub Releases 正式版、自动下载安装包并校验 SHA-256，确认后自动安装并重启输入法服务。Added opt-in in-app update checks from the Settings sidebar footer, querying GitHub Releases, verifying installer SHA-256 digests, and launching the upgrade automatically.
 
 ## 0.1.8
 
