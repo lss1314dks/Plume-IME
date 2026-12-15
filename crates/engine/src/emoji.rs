@@ -1,7 +1,8 @@
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
-    sync::{Mutex, OnceLock},
+    cell::RefCell,
+    sync::OnceLock,
 };
 use suyan_core::{EmojiCell, EmojiPanel, Key, EMOJI_COLS, EMOJI_PAGE_SIZE};
 use crate::emoji_aliases::{ALIASES, POPULAR_GLYPHS};
@@ -29,7 +30,21 @@ struct EmojiCatalog {
 }
 
 static CATALOG: OnceLock<EmojiCatalog> = OnceLock::new();
-static GLOBAL_MRU: OnceLock<Mutex<Vec<u16>>> = OnceLock::new();
+// Engine and all of its sessions are !Send and live on one broker thread.
+// Keep their history shared without performing writes during key dispatch.
+thread_local! {
+    static HISTORY: RefCell<History> = RefCell::new(History::new(Some(
+        suyan_core::home().join("emoji_mru.json")
+    )));
+}
+
+pub fn configure_emoji_history(enabled: bool) {
+    HISTORY.with_borrow_mut(|history| history.configure(enabled));
+}
+
+pub fn flush_emoji_history() {
+    HISTORY.with_borrow_mut(History::flush);
+}
 
 fn group_index(g: emojis::Group) -> usize {
     match g {
@@ -172,11 +187,8 @@ fn mru_pos(mru: &[u16], id: u16) -> usize {
     mru.iter().position(|&x| x == id).unwrap_or(usize::MAX)
 }
 
-fn load_mru_ids(path: Option<&std::path::Path>, cat: &EmojiCatalog) -> Vec<u16> {
-    let raw = match path {
-        Some(p) => suyan_core::load_emoji_mru_from(p),
-        None => suyan_core::load_emoji_mru(),
-    };
+fn load_mru_ids(path: &std::path::Path, cat: &EmojiCatalog) -> Vec<u16> {
+    let raw = suyan_core::load_emoji_mru_from(path);
     let mut out = Vec::with_capacity(MAX_MRU);
     for g in raw {
         if let Some(id) = resolve_glyph(&cat.by_glyph, &g) && !out.contains(&id) {
@@ -189,16 +201,70 @@ fn load_mru_ids(path: Option<&std::path::Path>, cat: &EmojiCatalog) -> Vec<u16> 
     out
 }
 
-fn save_mru_ids(path: Option<&std::path::Path>, ids: &[u16], cat: &EmojiCatalog) {
-    let glyphs: Vec<String> = ids.iter().map(|&id| cat.entries[id as usize].glyph.to_owned()).collect();
-    let _ = match path {
-        Some(p) => suyan_core::save_emoji_mru_to(p, &glyphs),
-        None => suyan_core::save_emoji_mru(&glyphs),
-    };
+struct History {
+    path: Option<PathBuf>,
+    ids: Option<Vec<u16>>,
+    enabled: bool,
+    dirty: bool,
 }
 
-fn global_mru() -> &'static Mutex<Vec<u16>> {
-    GLOBAL_MRU.get_or_init(|| Mutex::new(load_mru_ids(None, catalog())))
+impl History {
+    fn new(path: Option<PathBuf>) -> Self {
+        Self { path, ids: None, enabled: true, dirty: false }
+    }
+
+    fn configure(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        self.apply_clear();
+    }
+
+    fn apply_clear(&mut self) {
+        let Some(path) = &self.path else { return };
+        let marker = path.with_extension("clear");
+        if marker.exists() {
+            self.ids = Some(Vec::new());
+            self.dirty = false;
+            if suyan_core::clear_emoji_files(path).is_ok() {
+                let _ = std::fs::remove_file(marker);
+            }
+        }
+    }
+
+    fn list(&mut self) -> &mut Vec<u16> {
+        self.ids.get_or_insert_with(|| {
+            self.path.as_deref().map(|p| load_mru_ids(p, catalog())).unwrap_or_default()
+        })
+    }
+
+    fn snapshot(&mut self) -> Vec<u16> {
+        if self.enabled { self.list().clone() } else { Vec::new() }
+    }
+
+    fn record(&mut self, id: u16) {
+        if !self.enabled { return; }
+        let list = self.list();
+        if list.first() == Some(&id) { return; }
+        list.retain(|&x| x != id);
+        list.insert(0, id);
+        list.truncate(MAX_MRU);
+        self.dirty = true;
+    }
+
+    fn flush(&mut self) {
+        if !self.dirty { return; }
+        self.apply_clear();
+        if !self.dirty { return; }
+        let (Some(path), Some(ids)) = (&self.path, &self.ids) else { return };
+        let cat = catalog();
+        let glyphs: Vec<String> = ids.iter().map(|&id| cat.entries[id as usize].glyph.to_owned()).collect();
+        self.dirty = suyan_core::save_emoji_mru_to(path, &glyphs).is_err();
+        // A settings window may have requested a clear while writing the file.
+        self.apply_clear();
+    }
+}
+
+impl Drop for History {
+    fn drop(&mut self) { self.flush(); }
 }
 
 pub enum EmojiAction {
@@ -215,8 +281,8 @@ pub struct EmojiSession {
     page: usize,
     selected: usize,
     matches: Vec<u16>,
-    // Isolated MRU storage for tests (None => shared global MRU persisted to home()).
-    custom_mru: Option<(Option<PathBuf>, Vec<u16>)>,
+    #[cfg(test)]
+    custom_mru: Option<RefCell<History>>,
 }
 
 impl EmojiSession {
@@ -269,37 +335,19 @@ impl EmojiSession {
         })
     }
 
-    fn mru_snapshot(&self) -> Vec<u16> {
-        if let Some((_, list)) = &self.custom_mru {
-            return list.clone();
+    fn with_history<R>(&self, f: impl FnOnce(&mut History) -> R) -> R {
+        #[cfg(test)]
+        if let Some(history) = &self.custom_mru {
+            return f(&mut history.borrow_mut());
         }
-        global_mru().lock().map(|g| g.clone()).unwrap_or_default()
-    }
-
-    fn record_mru(&mut self, id: u16) {
-        let cat = catalog();
-        if let Some((path, list)) = &mut self.custom_mru {
-            list.retain(|&x| x != id);
-            list.insert(0, id);
-            list.truncate(MAX_MRU);
-            if let Some(p) = path.as_deref() {
-                save_mru_ids(Some(p), list, cat);
-            }
-            return;
-        }
-        if let Ok(mut list) = global_mru().lock() {
-            list.retain(|&x| x != id);
-            list.insert(0, id);
-            list.truncate(MAX_MRU);
-            save_mru_ids(None, &list, cat);
-        }
+        HISTORY.with_borrow_mut(f)
     }
 
     fn refresh(&mut self) {
         let cat = catalog();
-        let mru = self.mru_snapshot();
+        let mru = self.with_history(History::snapshot);
         if !self.query.is_empty() {
-            self.matches = cat.search(&self.query, &mru);
+            self.matches = cat.search(&self.query.to_ascii_lowercase(), &mru);
         } else if self.category == 0 {
             let mut list = Vec::with_capacity(EMOJI_PAGE_SIZE.max(mru.len()));
             list.extend_from_slice(&mru);
@@ -331,7 +379,7 @@ impl EmojiSession {
 
     fn commit_id(&mut self, id: u16) -> EmojiAction {
         let glyph = catalog().entries[id as usize].glyph.to_owned();
-        self.record_mru(id);
+        self.with_history(|h| h.record(id));
         self.close();
         EmojiAction::Commit(glyph)
     }
@@ -347,7 +395,8 @@ impl EmojiSession {
 
     fn push_query(&mut self, c: char) -> EmojiAction {
         if self.query.len() < MAX_QUERY_LEN {
-            self.query.push(c.to_ascii_lowercase());
+            // Keep the original input for preedit and all literal commit paths.
+            self.query.push(c);
             self.page = 0;
             self.selected = 0;
             self.refresh();
@@ -363,8 +412,8 @@ impl EmojiSession {
                     self.close();
                     return EmojiAction::Commit(punct(':'));
                 }
-                let mru = self.mru_snapshot();
-                if let Some(id) = catalog().exact_match(&self.query, &mru) {
+                let mru = self.with_history(History::snapshot);
+                if let Some(id) = catalog().exact_match(&self.query.to_ascii_lowercase(), &mru) {
                     return self.commit_id(id);
                 }
                 let literal = format!(":{}:", self.query);
@@ -496,12 +545,12 @@ impl EmojiSession {
             Char(c @ '1'..='9') => {
                 let candidate = format!("{}{}", self.query, c);
                 let allow_digit_query = if self.query.is_empty() {
-                    catalog().has_prefix_match(&candidate)
+                    catalog().has_prefix_match(&candidate.to_ascii_lowercase())
                 } else {
                     (self.query.starts_with('+')
                         || self.query.starts_with('-')
                         || self.query.chars().all(|ch| ch.is_ascii_digit()))
-                        && catalog().has_prefix_match(&candidate)
+                        && catalog().has_prefix_match(&candidate.to_ascii_lowercase())
                 };
                 if allow_digit_query {
                     self.push_query(c)
@@ -512,7 +561,7 @@ impl EmojiSession {
             Char('0') => {
                 if !self.query.is_empty() {
                     let candidate = format!("{}0", self.query);
-                    if catalog().has_prefix_match(&candidate) {
+                    if catalog().has_prefix_match(&candidate.to_ascii_lowercase()) {
                         return self.push_query('0');
                     }
                 }
@@ -541,9 +590,8 @@ mod tests {
     use super::*;
 
     fn test_session(path: Option<PathBuf>) -> EmojiSession {
-        let initial = path.as_deref().map(|p| load_mru_ids(Some(p), catalog())).unwrap_or_default();
         EmojiSession {
-            custom_mru: Some((path, initial)),
+            custom_mru: Some(RefCell::new(History::new(path))),
             ..Default::default()
         }
     }
@@ -642,6 +690,38 @@ mod tests {
             EmojiAction::Commit(t) => assert_eq!(t, ":notarealemoji:"),
             _ => panic!("expected literal"),
         }
+    }
+
+    #[test]
+    fn mixed_case_search_preserves_literal_input() {
+        let mut s = test_session(None);
+        s.open();
+        feed_str(&mut s, "SmIlE");
+        assert_eq!(s.preedit(), ":SmIlE");
+        let p = s.panel().unwrap();
+        assert_eq!(p.query, "SmIlE");
+        assert_eq!(p.items[0].glyph, "😄");
+        assert!(matches!(s.handle(Key::Char(':'), cn_punct), EmojiAction::Commit(t) if t == "😄"));
+
+        s.open();
+        feed_str(&mut s, "ZaN");
+        assert!(matches!(s.handle(Key::Char(':'), cn_punct), EmojiAction::Commit(t) if t == "👍"));
+
+        for (key, expected) in [
+            (Key::Enter, ":NoSuchEmoji"),
+            (Key::Space, ":NoSuchEmoji"),
+            (Key::Char(':'), ":NoSuchEmoji:"),
+            (Key::Char('!'), ":NoSuchEmoji!"),
+            (Key::Numpad('/'), ":NoSuchEmoji/"),
+        ] {
+            s.open();
+            feed_str(&mut s, "NoSuchEmojiX");
+            s.handle(Key::Back, cn_punct);
+            assert!(matches!(s.handle(key, cn_punct), EmojiAction::Commit(t) if t == expected));
+        }
+        s.open();
+        feed_str(&mut s, "SmIlE");
+        assert!(matches!(s.handle(Key::Shift, cn_punct), EmojiAction::ToggleEnglish(t) if t == ":SmIlE"));
     }
 
     #[test]
@@ -792,6 +872,41 @@ mod tests {
     }
 
     #[test]
+    fn history_disable_clear_and_shutdown() {
+        let dir = std::env::temp_dir().join(format!("suyan-history-test-{}", std::process::id()));
+        let path = dir.join("emoji_mru.json");
+        let _ = std::fs::remove_file(&path);
+        let rocket = resolve_glyph(&catalog().by_glyph, "🚀").unwrap();
+        let pizza = resolve_glyph(&catalog().by_glyph, "🍕").unwrap();
+        {
+            let mut h = History::new(Some(path.clone()));
+            h.record(rocket);
+            assert!(!path.exists());
+        }
+        // Shutdown before the first idle tick must still flush.
+        let mut h = History::new(Some(path.clone()));
+        h.configure(false);
+        h.record(pizza);
+        assert!(h.snapshot().is_empty());
+        assert!(h.ids.is_none(), "disabled history must not be loaded");
+        h.configure(true);
+        assert_eq!(h.snapshot(), [rocket]);
+        h.record(pizza);
+        suyan_core::request_emoji_clear(&path).unwrap();
+        h.flush();
+        assert!(!path.exists(), "pending edits must not undo a clear");
+        assert!(h.snapshot().is_empty());
+        h.record(rocket);
+        h.flush();
+        assert_eq!(suyan_core::load_emoji_mru_from(&path), ["🚀"]);
+        suyan_core::request_emoji_clear(&path).unwrap();
+        h.configure(true);
+        assert!(h.snapshot().is_empty());
+        assert!(!path.with_extension("clear").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn mru_ordering_and_persistence() {
         let dir = std::env::temp_dir().join(format!("suyan-mru-test-{}", std::process::id()));
         let path = dir.join("emoji_mru.json");
@@ -812,6 +927,8 @@ mod tests {
             _ => panic!("expected 🍕"),
         }
 
+        assert!(!path.exists(), "key dispatch should not write");
+        s.with_history(History::flush);
         // Reload fresh session from persisted file: 🍕 must be #0, 🚀 #1
         let mut s2 = test_session(Some(path.clone()));
         s2.open();

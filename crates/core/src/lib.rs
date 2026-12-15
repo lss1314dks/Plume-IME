@@ -23,11 +23,11 @@ pub struct Settings {
     pub remember: bool, pub chinese_punctuation:bool,pub fuzzy:bool, pub learning:bool,
     pub page:usize,pub font:u8,pub theme:Theme,
     pub fuzzy_retroflex:bool, pub fuzzy_nasals:bool, pub fuzzy_n_l:bool,
-    pub emoji_picker: bool,
+    pub emoji_picker: bool, pub emoji_history: bool,
 }
 impl Default for Settings {
     fn default()->Self{Self{remember:true,chinese_punctuation:true,fuzzy:false,learning:true,page:5,font:16,theme:Theme::System,
-        fuzzy_retroflex:true, fuzzy_nasals:true, fuzzy_n_l:true, emoji_picker: true}}
+        fuzzy_retroflex:true, fuzzy_nasals:true, fuzzy_n_l:true, emoji_picker: true, emoji_history: true}}
 }
 impl Settings {
     // Old settings with just fuzzy=true enable all three groups.
@@ -68,7 +68,7 @@ pub enum Key {
 pub struct Anchor {pub owner:i64,pub sink:i64,pub left:i32,pub top:i32,pub bottom:i32}
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub enum Action {
-    Focus(String),Input(Key),Show(Anchor),Hide,Blur,Reload,Ping,Shutdown
+    Focus(String),Input(Key),Show(Anchor),Hide,Blur,Reload,ReloadSettings,Ping,Shutdown
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct Request{pub session:u64,pub serial:u32,pub action:Action}
@@ -125,6 +125,26 @@ pub fn save_emoji_mru(items: &[String]) -> io::Result<()> {
     save_emoji_mru_to(&home().join("emoji_mru.json"), items)
 }
 
+// Keep the clear request until the engine has discarded any pending in-memory
+// edits. A stopped broker will consume it at startup before reading history.
+pub fn request_emoji_clear(path: &std::path::Path) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path.with_extension("clear"), [])?;
+    clear_emoji_files(path)
+}
+
+pub fn clear_emoji_files(path: &std::path::Path) -> io::Result<()> {
+    for p in [path.to_owned(), path.with_extension("tmp")] {
+        match fs::remove_file(p) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub struct ShiftTap(bool);
 impl ShiftTap {
@@ -146,7 +166,9 @@ mod tests{
     }
     #[test] fn emoji_settings_and_frame_defaults(){
         let s: Settings = toml::from_str("").unwrap();
-        assert!(s.emoji_picker);
+        assert!(s.emoji_picker && s.emoji_history);
+        let private: Settings = toml::from_str("emoji_history = false").unwrap();
+        assert!(!private.emoji_history && private.emoji_picker && private.learning);
         let s_off: Settings = toml::from_str("emoji_picker = false\n").unwrap();
         assert!(!s_off.emoji_picker);
         let f: Frame = serde_json::from_str(r#"{"eaten":true,"commit":"","preedit":":","caret":1,"choices":[],"selected":0,"page":0,"more":false,"english":false,"serial":1}"#).unwrap();

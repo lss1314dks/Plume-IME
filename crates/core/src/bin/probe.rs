@@ -8,6 +8,30 @@ fn main(){
     if options.iter().any(|o|o=="--stop"){assert!(ipc::control(Action::Shutdown));return}
     if options.iter().any(|o|o=="--ping"){assert!(ipc::control(Action::Ping));return}
     for _ in 0..100 {if ipc::control(Action::Ping){break;} sleep(Duration::from_millis(50));}
+    if options.iter().any(|o| o == "--check-expired-session") {
+        // Start the matching test broker with the same isolated SUYAN_HOME.
+        // Never run the normal probe's mode changes or commit learning data.
+        assert!(std::env::var_os("SUYAN_HOME").is_some_and(|p| !p.is_empty()),
+                "use an isolated SUYAN_HOME for the broker and probe");
+        let mut call = |action| {
+            serial += 1;
+            ipc::call_checked(&Request { session: id, serial, action })
+                .expect("test broker failed to reply")
+        };
+        let focus = || Action::Focus("plume-expired-session-test".into());
+        let first = || Action::Input(Key::Char('n'));
+        call(focus()).unwrap();
+        // Blur removes the entry just like the idle sweep, with no 10 min sleep.
+        call(Action::Blur).unwrap();
+        assert!(matches!(call(first()), Err(ipc::ReplyError::UnknownSession)));
+        call(focus()).unwrap();
+        let frame = call(first()).unwrap();
+        call(Action::Input(Key::Esc)).unwrap();
+        call(Action::Blur).unwrap();
+        assert!(frame.eaten && frame.commit.is_empty() && frame.preedit == "n");
+        println!("Expired session rejected; first key accepted after re-focus.");
+        return;
+    }
     let mut request=|action|{
         serial+=1;
         let now=Instant::now();

@@ -3,6 +3,7 @@ use suyan_core::*;
 use anyhow::{Result,ensure};
 mod emoji;
 mod emoji_aliases;
+pub use emoji::{configure_emoji_history, flush_emoji_history};
 
 unsafe extern "C" {
     fn sy_start(shared:*const c_char,user:*const c_char);
@@ -30,7 +31,50 @@ extern "C" fn receive(ptr:*mut std::ffi::c_void,kind:i32,p:*const c_char,caret:i
 }
 struct Runtime;
 impl Drop for Runtime{fn drop(&mut self){unsafe{sy_stop()}}}
-pub struct Engine {rt:Rc<Runtime>,pub settings:Settings,words:Rc<HashMap<String,Vec<String>>>}
+// Prepared without a Runtime or Rime handles, so indexing can run on a pipe
+// worker. Sessions share the finished, immutable snapshot on the broker thread.
+pub struct WordIndex(HashMap<String,Vec<String>>);
+impl WordIndex {
+    pub fn load() -> std::io::Result<Self> {
+        let phrases = match fs::read_to_string(home().join("phrases.tsv")) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e),
+        };
+        Ok(Self::build(&phrases, dictionaries::load()?))
+    }
+
+    fn build(phrases: &str, sources: Vec<(std::path::PathBuf, dictionaries::Dictionary)>) -> Self {
+        let mut words = HashMap::new();
+        for line in include_str!("../../../resources/technical.tsv").lines().chain(phrases.lines()) {
+            if let Some((a, b)) = parse_phrase(line) {
+                words.insert(a.to_string(), vec![b.to_string()]);
+            }
+        }
+        // Explicit short codes take precedence. Deduplicate across sources on reload.
+        let mut seen = std::collections::HashSet::new();
+        for (_, source) in sources {
+            for (key, value) in source.entries {
+                if seen.insert((key.clone(), value.clone())) {
+                    let list = words.entry(key).or_default();
+                    if list.first() != Some(&value) { list.push(value); }
+                }
+            }
+        }
+        Self(words)
+    }
+}
+
+fn schema(cfg: &Settings) -> (u8, bool) {
+    (cfg.fuzzy_mask(), cfg.learning)
+}
+
+fn session_changed(a: &Settings, b: &Settings) -> bool {
+    schema(a) != schema(b) || a.page != b.page
+        || a.chinese_punctuation != b.chinese_punctuation || a.emoji_picker != b.emoji_picker
+}
+
+pub struct Engine {rt:Rc<Runtime>,pub settings:Settings,words:Rc<WordIndex>}
 impl Engine{
     pub fn open()->Result<Self>{
         static STARTED:std::sync::OnceLock<()>=std::sync::OnceLock::new();
@@ -41,31 +85,37 @@ impl Engine{
         let user=CString::new(user.to_string_lossy().as_bytes())?;
         ensure!(STARTED.set(()).is_ok(),"Rime already initialized");
         unsafe{sy_start(shared.as_ptr(),user.as_ptr())};
-        let mut r=Self{rt:Rc::new(Runtime),settings:Settings::load(),words:Rc::default()};
-        r.reload();Ok(r)
+        let settings = Settings::load();
+        configure_emoji_history(settings.emoji_history);
+        // Startup keeps healthy sources usable even if one source cannot be read.
+        // Explicit reloads are strict and leave the active snapshot intact on error.
+        let words = WordIndex::build(
+            &fs::read_to_string(home().join("phrases.tsv")).unwrap_or_default(),
+            dictionaries::load().unwrap_or_default(),
+        );
+        Ok(Self{rt:Rc::new(Runtime),settings,words:Rc::new(words)})
     }
-    pub fn reload(&mut self){
-        self.settings=Settings::load();
-        let mut words=HashMap::new();
-        for line in include_str!("../../../resources/technical.tsv").lines().chain(
-            fs::read_to_string(home().join("phrases.tsv")).unwrap_or_default().lines()){
-            if let Some((a,b))=parse_phrase(line){
-                words.insert(a.to_string(),vec![b.to_string()]);
-            }
+    pub fn reload(&mut self) {
+        if let Ok(words) = WordIndex::load() {
+            *self = self.reconfigured(Settings::load(), Some(words));
+            configure_emoji_history(self.settings.emoji_history);
         }
-        // Explicit short codes take precedence. Deduplicate across sources on reload.
-        if let Ok(sources)=dictionaries::load(){
-            let mut seen=std::collections::HashSet::new();
-            for (_,source) in sources {
-                for (key,value) in source.entries {
-                    if seen.insert((key.clone(),value.clone())) {
-                        let list=words.entry(key).or_default();
-                        if list.first()!=Some(&value){list.push(value);}
-                    }
-                }
-            }
+    }
+    pub fn reconfigured(&self, settings: Settings, words: Option<WordIndex>) -> Self {
+        Self {
+            rt: self.rt.clone(),
+            settings,
+            words: words.map(Rc::new).unwrap_or_else(|| self.words.clone()),
         }
-        self.words=Rc::new(words);
+    }
+    pub fn changes_sessions(&self, old: &Self) -> bool {
+        !Rc::ptr_eq(&self.words, &old.words) || session_changed(&self.settings, &old.settings)
+    }
+    pub fn prepare_update(&self, session: &Session) -> Result<SessionUpdate> {
+        let native = if schema(&self.settings) != session.schema {
+            Some(Box::new(self.session(session.english)?))
+        } else { None };
+        Ok(SessionUpdate { native, cfg: self.settings.clone(), words: self.words.clone() })
     }
     pub fn session(&self,english:bool)->Result<Session>{
         let cfg=&self.settings;let id=unsafe{sy_new(cfg.fuzzy_mask().into(),cfg.learning.into())};
@@ -77,13 +127,38 @@ impl Engine{
             unsafe{sy_free(id)};
             anyhow::bail!("Unable to load the exact spelling schema");
         }
-        Ok(Session{_rt:self.rt.clone(),id,exact,exact_raw:String::new(),promoted:0,words:self.words.clone(),page_size:cfg.page,english,punct_default:cfg.chinese_punctuation,wide:false,
+        Ok(Session{_rt:self.rt.clone(),id,exact,schema:schema(cfg),exact_raw:String::new(),promoted:0,words:self.words.clone(),page_size:cfg.page,english,punct_default:cfg.chinese_punctuation,wide:false,
             chinese:cfg.chinese_punctuation,emoji_enabled:cfg.emoji_picker,emoji:emoji::EmojiSession::default(),frame:Frame{english,..Default::default()},prefix:0,digit:false,quote:[false;2]})
     }
 }
 pub struct Session {
-    _rt:Rc<Runtime>, id:usize, exact:usize, exact_raw:String, promoted:usize, page_size:usize, words:Rc<HashMap<String,Vec<String>>>,
+    _rt:Rc<Runtime>, id:usize, exact:usize, exact_raw:String, promoted:usize, page_size:usize, schema:(u8,bool), words:Rc<WordIndex>,
     punct_default:bool, english:bool,wide:bool,chinese:bool,emoji_enabled:bool,emoji:emoji::EmojiSession,prefix:usize,digit:bool,quote:[bool;2],pub frame:Frame
+}
+pub struct SessionUpdate {
+    native: Option<Box<Session>>,
+    cfg: Settings,
+    words: Rc<WordIndex>,
+}
+impl SessionUpdate {
+    // Apply only at a composition boundary. In particular, Shift may have
+    // changed the active language between preparing this update and applying it.
+    pub fn apply(self, s: &mut Session) {
+        debug_assert!(s.frame.preedit.is_empty());
+        if let Some(mut fresh) = self.native {
+            std::mem::swap(&mut s.id, &mut fresh.id);
+            std::mem::swap(&mut s.exact, &mut fresh.exact);
+            s.schema = fresh.schema;
+            s.exact_raw.clear();
+        }
+        s.words = self.words;
+        s.page_size = self.cfg.page;
+        s.emoji_enabled = self.cfg.emoji_picker;
+        if s.punct_default != self.cfg.chinese_punctuation {
+            s.punct_default = self.cfg.chinese_punctuation;
+            s.chinese = s.punct_default;
+        }
+    }
 }
 impl Drop for Session{fn drop(&mut self){unsafe{
     sy_free(self.id);
@@ -135,7 +210,7 @@ impl Session{
             unsafe{sy_clear(self.exact);}
             self.exact_raw.clear();
         }
-        let words=self.words.get(raw_cow.as_ref()).map(Vec::as_slice).unwrap_or_default();
+        let words=self.words.0.get(raw_cow.as_ref()).map(Vec::as_slice).unwrap_or_default();
         if page==0 {self.prefix=words.len();}
         let offset=page*self.page_size;
         let start=offset.saturating_sub(self.prefix);
@@ -284,23 +359,58 @@ fn punct_char(chinese: bool, wide: bool, digit: bool, quote: &mut [bool; 2], c: 
 mod tests {
     use super::*;
 
-    fn test_engine() -> Option<Engine> {
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build/data");
-        if !root.join("build/suyan.prism.bin").is_file() {
-            return None;
+    #[test]
+    fn reload_scope_uses_effective_schema_not_appearance() {
+        let old = Settings::default();
+        let mut cfg = old.clone();
+        cfg.font = 22;
+        cfg.theme = Theme::Dark;
+        cfg.remember = false;
+        cfg.fuzzy_n_l = false; // fuzzy disabled, so this is not a schema change
+        assert!(!session_changed(&old, &cfg));
+        for change in [
+            Settings { page: 9, ..cfg.clone() },
+            Settings { chinese_punctuation: false, ..cfg.clone() },
+            Settings { emoji_picker: false, ..cfg.clone() },
+        ] {
+            assert!(session_changed(&old, &change));
+            assert_eq!(schema(&old), schema(&change));
         }
-        let tmp = std::env::temp_dir().join(format!("suyan-engine-test-{}", std::process::id()));
-        let _ = fs::create_dir_all(&tmp);
+        assert_ne!(schema(&old), schema(&Settings { learning: false, ..cfg.clone() }));
+        cfg.fuzzy = true;
+        assert_ne!(schema(&old), schema(&cfg));
+    }
+
+    #[test]
+    fn word_index_keeps_shortcuts_first_and_deduplicates_imports() {
+        let source = || (std::path::PathBuf::new(), dictionaries::Dictionary {
+            entries: vec![("abc".into(), "短语".into()), ("abc".into(), "额外".into())],
+            ..Default::default()
+        });
+        let index = WordIndex::build("abc 短语", vec![source(), source()]);
+        assert_eq!(index.0["abc"], ["短语", "额外"]);
+    }
+
+    #[test]
+    fn menu_reuse_navigation_and_fuzzy_exact_parity() -> Result<()> {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build/data");
+        let tmp = std::env::temp_dir().join(format!(
+            "suyan-engine-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()
+        ));
+        fs::create_dir(&tmp)?;
         unsafe {
             std::env::set_var("SUYAN_DATA", &root);
             std::env::set_var("SUYAN_HOME", &tmp);
         }
-        Engine::open().ok()
+        // A missing dictionary or a failed Rime initialization is a failed test.
+        let result = Engine::open().map(check_session);
+        let _ = fs::remove_dir_all(tmp);
+        result
     }
 
-    #[test]
-    fn menu_reuse_navigation_and_fuzzy_exact_parity() {
-        let Some(mut engine) = test_engine() else { return; };
+    fn check_session(mut engine: Engine) {
         engine.settings.learning = false;
         engine.settings.fuzzy = false;
 

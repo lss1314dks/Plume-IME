@@ -76,6 +76,8 @@ enum Op {
     Close,
     Reset,
     ConfirmReset,
+    ClearEmoji,
+    ConfirmClearEmoji,
     Reload,
     Edit,
     Import,
@@ -106,53 +108,84 @@ struct Preferences {
     busy: bool,
     records: Vec<Record>,
     phrases: usize,
+    revision: u64,
+}
+
+fn phrase_count() -> usize {
+    fs::read_to_string(home().join("phrases.tsv"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(suyan_core::parse_phrase)
+        .count()
+}
+
+fn read_records() -> std::io::Result<Vec<Record>> {
+    Ok(dictionaries::load()?.into_iter().map(|(path, d)| Record {
+        path,
+        name: d.name,
+        date: d.date,
+        count: d.entries.len(),
+        skipped: d.skipped,
+        error: d.error,
+    }).collect())
 }
 
 impl Preferences {
-    fn refresh(&mut self) {
-        self.phrases = fs::read_to_string(home().join("phrases.tsv"))
-            .unwrap_or_default()
-            .lines()
-            .filter_map(suyan_core::parse_phrase)
-            .count();
-        match dictionaries::load() {
-            Ok(data) => {
-                self.records = data
-                    .into_iter()
-                    .map(|(path, d)| Record {
-                        path,
-                        name: d.name,
-                        date: d.date,
-                        count: d.entries.len(),
-                        skipped: d.skipped,
-                        error: d.error,
-                    })
-                    .collect()
+    fn notify_settings(&mut self, cx: &mut Context<Self>) {
+        let revision = self.revision;
+        cx.spawn(async move |this, cx| {
+            let applied = cx.background_executor()
+                .spawn(async { ipc::control(Control::ReloadSettings) })
+                .await;
+            if !applied {
+                let _ = this.update(cx, |s, cx| {
+                    // A late timeout must not overwrite a newer result.
+                    if s.revision == revision {
+                        s.note = "已保存，未确认生效，请重新加载或重启输入法".into();
+                        cx.notify();
+                    }
+                });
             }
-            Err(e) => self.note = format!("读取词库失败：{e}"),
+        }).detach();
+    }
+
+    fn files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if !self.busy && !paths.is_empty() {
+            self.refresh(Some(paths), true, cx);
         }
     }
-    fn files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        if self.busy || paths.is_empty() {
-            return;
-        }
+
+    fn refresh(&mut self, paths: Option<Vec<PathBuf>>, apply: bool, cx: &mut Context<Self>) {
         self.busy = true;
-        self.note = "正在导入…".into();
+        self.revision = self.revision.wrapping_add(1);
+        self.note = if paths.is_some() { "正在导入…" } else { "正在加载…" }.into();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { books::import(paths) })
-                .await;
+            let (mut note, records, count) = cx.background_executor().spawn(async move {
+                let mut note = match paths {
+                    Some(paths) => books::import(paths).unwrap_or_else(|e| e.to_string()),
+                    None => String::new(),
+                };
+                if apply {
+                    if !ipc::control(Control::Reload) {
+                        note.push_str(" 未确认生效，请重新加载或重启输入法");
+                    } else if note.is_empty() {
+                        note = "已应用".into();
+                    }
+                }
+                (note, read_records(), phrase_count())
+            }).await;
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
-                s.note = result.unwrap_or_else(|e| e.to_string());
-                s.refresh();
-                ipc::control(Control::Reload);
+                s.phrases = count;
+                match records {
+                    Ok(records) => s.records = records,
+                    Err(e) => note = format!("读取词库失败：{e}"),
+                }
+                s.note = note;
                 cx.notify();
             });
-        })
-        .detach();
+        }).detach();
     }
     fn run(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
@@ -162,13 +195,14 @@ impl Preferences {
         self.dropdown = None;
         self.dialog = None;
         self.note.clear();
+        self.revision = self.revision.wrapping_add(1);
         let old = self.cfg.clone();
         let c = &mut self.cfg;
         match op {
             Tab(n) => {
                 self.page = n;
                 if n == 3 {
-                    self.refresh()
+                    self.refresh(None, false, cx)
                 }
                 return;
             }
@@ -203,8 +237,18 @@ impl Preferences {
                 }
                 return;
             }
-            Details(_) | Help(_) | Reset | Delete(_) => {
+            Details(_) | Help(_) | Reset | ClearEmoji | Delete(_) => {
                 self.dialog = Some(op);
+                return;
+            }
+            ConfirmClearEmoji => {
+                match suyan_core::request_emoji_clear(&home().join("emoji_mru.json")) {
+                    Ok(()) => {
+                        self.note = "已清空 Emoji 记录，重新打开面板后生效".into();
+                        self.notify_settings(cx);
+                    }
+                    Err(e) => self.note = format!("清空 Emoji 记录失败：{e}"),
+                }
                 return;
             }
             ConfirmReset => *c = Settings::default(),
@@ -221,6 +265,7 @@ impl Preferences {
             Toggle(1) => c.chinese_punctuation = !c.chinese_punctuation,
             Toggle(2) => c.learning = !c.learning,
             Toggle(7) => c.emoji_picker = !c.emoji_picker,
+            Toggle(8) => c.emoji_history = !c.emoji_history,
             Toggle(3) => c.fuzzy = !c.fuzzy,
             Toggle(_) if !c.fuzzy => return,
             Toggle(4) => c.fuzzy_retroflex = !c.fuzzy_retroflex,
@@ -238,13 +283,7 @@ impl Preferences {
                 match result {
                     Ok(true) => {
                         self.cfg = Settings::load();
-                        self.note = if ipc::control(Control::Reload) {
-                            "已应用"
-                        } else {
-                            "已保存，下次启动生效"
-                        }
-                        .into();
-                        self.refresh();
+                        self.refresh(None, true, cx);
                     }
                     Err(e) => self.note = e.to_string(),
                     _ => {}
@@ -314,8 +353,8 @@ impl Preferences {
         if let Err(e) = c.save() {
             self.cfg = old;
             self.note = format!("保存失败：{e}");
-        } else if !ipc::control(Control::Reload) {
-            self.note = "已保存，下次启动生效".into();
+        } else {
+            self.notify_settings(cx);
         }
     }
 }
@@ -340,8 +379,8 @@ fn bar() -> Div {
     div().flex().items_center().gap(px(10.))
 }
 fn button(cx: &Context<Preferences>, c: Colors, op: Op, label: impl Into<SharedString>) -> Stateful<Div> {
-    let primary = matches!(op, Import | ConfirmReset | ConfirmDelete(_) | Tab(_));
-    let danger = matches!(op, Delete(_) | ConfirmDelete(_));
+    let primary = matches!(op, Import | ConfirmReset | ConfirmDelete(_) | ConfirmClearEmoji | Tab(_));
+    let danger = matches!(op, Delete(_) | ConfirmDelete(_) | ConfirmClearEmoji);
     div()
         .id(ElementId::Name(format!("{op:?}").into()))
         .cursor_pointer()
@@ -545,6 +584,16 @@ impl Render for Preferences {
                                 Toggle(7),
                                 Some(5),
                                 switch(cfg.emoji_picker),
+                            ))
+                            .child(line(c))
+                            .child(row(
+                                cx,
+                                c,
+                                "记住常用 Emoji",
+                                "仅保存在本机，关闭后暂停记录和排序，不清空历史",
+                                Toggle(8),
+                                None,
+                                bar().child(button(cx, c, ClearEmoji, "清空记录")).child(switch(cfg.emoji_history)),
                             ))
                             .child(line(c))
                             .child(row(
@@ -777,7 +826,8 @@ impl Render for Preferences {
                         card(c)
                             .py(px(18.))
                             .child(div().text_size(px(cfg.font as f32)).child("shi"))
-                            .child(candidates(&frame, cfg.font as f32, c, |_, _, _| {})),
+                            .child(candidates(&frame, cfg.font as f32, c,
+                                &measure_candidates(w, &frame, cfg.font as f32, (560., 160.)), |_, _, _| {})),
                     );
             }
             _ => {
@@ -891,6 +941,11 @@ impl Render for Preferences {
                     "输入习惯、模糊音和候选外观将恢复默认值。词库和自定义短语会保留。".into(),
                     Some((ConfirmReset, "恢复默认")),
                 ),
+                ClearEmoji => (
+                    "清空常用 Emoji 记录？",
+                    "清空后无法恢复。不会影响本地词频学习或导入的词库。".into(),
+                    Some((ConfirmClearEmoji, "清空记录")),
+                ),
                 Delete(i) => (
                     "删除这条导入记录？",
                     format!(
@@ -989,7 +1044,7 @@ fn main() {
     desktop("轻羽输入法设置", 900., 625., |w, cx| {
         phrases::icon(native::handle(w));
         cx.new(|cx| {
-            let mut s = Preferences {
+            Preferences {
                 cfg: Settings::load(),
                 page: 0,
                 dropdown: None,
@@ -998,10 +1053,9 @@ fn main() {
                 note: String::new(),
                 busy: false,
                 records: vec![],
-                phrases: 0,
-            };
-            s.refresh();
-            s
+                phrases: phrase_count(),
+                revision: 0,
+            }
         })
     });
 }

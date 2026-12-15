@@ -14,14 +14,14 @@ struct Owned(HANDLE);
 impl Drop for Owned{fn drop(&mut self){unsafe{let _=CloseHandle(self.0);}}}
 pub fn timeout_ms(action:&Action)->u32{
     match action {
-        Action::Reload=>5000,
+        Action::Reload|Action::ReloadSettings=>5000,
         Action::Focus(_)=>500,
         _=>80,
     }
 }
 pub fn broker_timeout(action:&Action)->std::time::Duration{
     std::time::Duration::from_millis(match action {
-        Action::Reload=>5000,
+        Action::Reload|Action::ReloadSettings=>5000,
         Action::Focus(_)=>600,
         _=>100,
     })
@@ -38,7 +38,42 @@ fn decode<T:serde::de::DeserializeOwned>(b:&[u8])->Option<T>{
     if b.len()<4||b[..2]!=[1,0]||u16::from_le_bytes([b[2],b[3]]) as usize!=b.len(){return None;}
     serde_json::from_slice(&b[4..]).ok()
 }
-pub fn call(req:&Request)->Option<Frame>{
+// Successful replies stay byte-compatible with the v1 protocol. An old TIP
+// cannot deserialize a rejection as a successful (empty) Frame. A missing or
+// late reply is *not* a rejection: the broker could already have applied it.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReplyError {
+    UnknownSession,
+}
+pub type Reply = std::result::Result<Frame, ReplyError>;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rejection {
+    serial: u32,
+    error: ReplyError,
+}
+
+fn encode_reply(serial: u32, reply: Reply) -> Option<Vec<u8>> {
+    match reply {
+        Ok(frame) => encode(&frame),
+        Err(error) => encode(&Rejection { serial, error }),
+    }
+}
+
+fn decode_reply(serial: u32, bytes: &[u8]) -> Option<Reply> {
+    if let Some(frame) = decode::<Frame>(bytes) {
+        return (frame.serial == serial).then_some(Ok(frame));
+    }
+    let rejection = decode::<Rejection>(bytes)?;
+    (rejection.serial == serial).then_some(Err(rejection.error))
+}
+
+pub fn call(req: &Request) -> Option<Frame> {
+    call_checked(req)?.ok()
+}
+
+pub fn call_checked(req: &Request) -> Option<Reply> {
     let packet=encode(req)?;
     let mut reply=[0u8;LIMIT];
     unsafe {
@@ -64,13 +99,12 @@ pub fn call(req:&Request)->Option<Frame>{
                 return None
             }
         }
-        let f:Frame=decode(reply.get(..n as usize)?)?;
-        (f.serial==req.serial).then_some(f)
+        decode_reply(req.serial, reply.get(..n as usize)?)
     }
 }
 pub fn control(action:Action)->bool{ call(&Request{session:0,serial:0,action}).is_some_and(|f|f.eaten) }
 
-pub fn serve(mut process:impl FnMut(Request)->Frame)->Result<()> {
+pub fn serve(mut process:impl FnMut(Request)->Option<Reply>)->Result<()> {
     unsafe {
         loop {
             let handle=CreateNamedPipeW(name(),PIPE_ACCESS_DUPLEX,
@@ -84,11 +118,14 @@ pub fn serve(mut process:impl FnMut(Request)->Frame)->Result<()> {
             if ReadFile(p.0,Some(&mut buf),Some(&mut n),None).is_ok()
                 && GetNamedPipeClientProcessId(p.0,&mut pid).is_ok()
                 && let Some(req)=decode::<Request>(&buf[..n as usize])
-                && (if req.session==0 {matches!(req.action,Action::Ping|Action::Reload|Action::Shutdown)} else {req.session>>32==pid as u64})
-                && let Some(out)=encode(&process(req)){
+                && (if req.session==0 {matches!(req.action,Action::Ping|Action::Reload|Action::ReloadSettings|Action::Shutdown)} else {req.session>>32==pid as u64})
+            {
+                let serial = req.serial;
+                if let Some(out) = process(req).and_then(|reply| encode_reply(serial, reply)) {
                     let _=WriteFile(p.0,Some(&out),Some(&mut n),None);
                     let _=FlushFileBuffers(p.0);
                 }
+            }
         }
     }
 }
@@ -96,6 +133,25 @@ pub fn serve(mut process:impl FnMut(Request)->Frame)->Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_explicit_matching_rejection_can_authorize_recovery() {
+        let bytes = encode_reply(7, Err(ReplyError::UnknownSession)).unwrap();
+        assert!(matches!(decode_reply(7, &bytes), Some(Err(ReplyError::UnknownSession))));
+        assert!(decode::<Frame>(&bytes).is_none()); // old TIP resets instead
+        assert!(decode_reply(8, &bytes).is_none());
+        assert!(decode_reply(7, &bytes[..bytes.len() - 1]).is_none());
+        let malformed = encode(&serde_json::json!({
+            "serial": 7, "error": "UnknownSession", "commit": "a"
+        })).unwrap();
+        assert!(decode_reply(7, &malformed).is_none());
+
+        let frame = Frame { serial: 7, ..Frame::default() };
+        let wire = encode(&frame).unwrap();
+        assert_eq!(encode_reply(7, Ok(frame)).unwrap(), wire);
+        assert!(matches!(decode_reply(7, &wire), Some(Ok(_))));
+        assert!(decode_reply(8, &wire).is_none());
+    }
+
     #[test] fn rejects_partial_and_incompatible_messages(){
         let mut b=encode(&Frame{commit:"你好".into(),..Frame::default()}).unwrap();
         assert_eq!(decode::<Frame>(&b).unwrap().commit,"你好");
