@@ -371,8 +371,10 @@ function updateNavIndicator() {
 }
 
 function updateVersionLabel() {
-  const v = appState.version ? ` · ${appState.version.startsWith('v') ? appState.version : `v${appState.version}`}` : '';
-  els.appVersion.textContent = `轻羽输入法${v}`;
+  const v = appState.version
+    ? (appState.version.startsWith('v') ? appState.version : `v${appState.version}`)
+    : '';
+  els.appVersion.textContent = v;
 }
 
 // Settings Mutation Helper
