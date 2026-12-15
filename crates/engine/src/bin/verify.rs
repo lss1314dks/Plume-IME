@@ -67,20 +67,35 @@ fn measure(engine: &mut Engine, path: std::path::PathBuf, private: bool) -> anyh
         session.input(Key::Esc);
     }
     anyhow::ensure!(total > 0, "empty test set");
+    let first_key = times[0];
     times.sort_unstable();
     println!(
-        "total={total} first={first} visible={visible} later={later} submitted={submitted} init_ms={init} keys={} p50_us={} p95_us={} p99_us={} max_us={}",
+        "total={total} first={first} visible={visible} later={later} submitted={submitted} init_ms={init} keys={} p50_us={} p95_us={} p99_us={} max_us={} first_key_us={first_key}",
         times.len(),
         times[times.len() / 2],
         times[times.len() * 95 / 100],
         times[times.len() * 99 / 100],
         times.last().unwrap()
     );
+    check_submissions(visible, later, submitted)
+}
+
+fn check_submissions(visible: usize, later: usize, submitted: usize) -> anyhow::Result<()> {
+    anyhow::ensure!(visible + later > 0, "no expected candidate found");
     anyhow::ensure!(
         visible + later == submitted,
         "candidate and commit mismatch"
     );
     Ok(())
+}
+
+#[test]
+fn benchmark_requires_a_real_commit_but_allows_ranking_misses() {
+    assert!(check_submissions(0, 0, 0).is_err());
+    assert!(check_submissions(1, 0, 0).is_err());
+    assert!(check_submissions(1, 1, 1).is_err());
+    assert!(check_submissions(0, 1, 1).is_ok());
+    assert!(check_submissions(1, 0, 1).is_ok());
 }
 
 fn main() -> anyhow::Result<()> {

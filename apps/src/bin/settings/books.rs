@@ -180,6 +180,7 @@ mod tests {
             assert_eq!(open(&engine).frame.choices[0], native);
             assert!(a.exists() && b.exists());
         } else {
+            ensure!(cfg!(debug_assertions), "Release tests require compiled Rime dictionaries");
             eprintln!("No compiled Rime dictionaries; only import/export verified");
         }
         fs::remove_dir_all(root)?;
