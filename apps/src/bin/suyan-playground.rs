@@ -35,7 +35,7 @@ impl Render for Pad{
                     }
                 };v.press(k,cx);
             }))
-            .child(div().flex().justify_between().text_size(px(13.)).text_color(rgb(c.dim)).child("拼音试打").child(div().id("reset").cursor_pointer().text_color(rgb(c.accent)).child("清空").on_click(cx.listener(|v,_,_,cx|{v.text.clear();v.press(K::Esc,cx);}))))
+            .child(div().flex().justify_between().text_size(px(13.)).text_color(rgb(c.dim)).child("拼音试打 · 独立环境，不读取个人词库或学习记录").child(div().id("reset").cursor_pointer().text_color(rgb(c.accent)).child("清空").on_click(cx.listener(|v,_,_,cx|{v.text.clear();v.press(K::Esc,cx);}))))
             .child(div().h(px(110.)).rounded(px(8.)).bg(rgb(c.panel)).p(px(16.)).border_1().border_color(rgb(c.border)).overflow_hidden().text_size(px(18.))
                 .child(if self.text.is_empty()&&f.preedit.is_empty(){div().text_color(rgb(c.dim)).child("直接输入拼音，例如 nihao，或输入 : 打开表情面板")}else{div().child(format!("{}{}│",self.text,f.preedit))}));
         if let Some(ep)=self.s.emoji_panel(){
@@ -48,7 +48,9 @@ impl Render for Pad{
                     if let Some(k)=k{let _=p2.update(cx,|v,cx|v.press(k,cx));}
                 })));
         }else if !f.choices.is_empty(){
-            panel=panel.child(div().flex().child(candidates(f,self.cfg.font as f32,c,move|i,_,cx|{let _=parent.update(cx,|v,cx|v.press(K::Pick(i),cx));})));
+            let bounds=(f32::from(w.viewport_size().width)-48.,f32::from(w.viewport_size().height)-260.);
+            let layout=measure_candidates(w,f,self.cfg.font as f32,bounds);
+            panel=panel.child(div().flex().child(candidates(f,self.cfg.font as f32,c,&layout,move|i,_,cx|{let _=parent.update(cx,|v,cx|v.press(K::Pick(i),cx));})));
         }
         panel.child(div().flex_1()).child(div().text_size(px(12.)).text_color(rgb(c.dim)).child("空格选词     数字选词     ↑ ↓ 切换     回车保留原文     Esc 取消"))
     }
@@ -59,6 +61,7 @@ fn main(){
     let mut cfg=Settings::load();cfg.learning=false;
     unsafe{std::env::set_var("SUYAN_HOME",temp);}
     let mut engine=Engine::open().expect("Rime data");
+    configure_emoji_history(false);
     engine.settings=cfg.clone();
     let s=engine.session(false).unwrap();
     desktop("轻羽输入法 · 试打",680.,550.,move|w,cx|{

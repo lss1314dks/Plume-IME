@@ -1,5 +1,7 @@
 use gpui::{prelude::*,*};
 use suyan_core::*;
+mod candidate_layout;
+pub use candidate_layout::CandidateLayout;
 pub mod native;
 pub mod broker;
 pub mod perf;
@@ -15,21 +17,35 @@ pub fn palette(w:&Window,cfg:&Settings)->Colors{
     if dark {Colors{base:0x1e1e1e,panel:0x292929,fg:0xf5f5f5,dim:0xababab,border:0x404040,active:0x293f54,accent:0x8cc8ff,hover:0x393939}}
     else{Colors{base:0xf4f5f6,panel:0xfdfdfd,fg:0x191919,dim:0x676767,border:0xe3e3e3,active:0xe7f1fc,accent:0x0067c0,hover:0xeff0f1}}
 }
-pub fn candidates(f:&Frame,sz:f32,c:Colors,click:impl Fn(usize,&mut Window,&mut App)+Clone+'static)->Div {
-    let mut line=div().flex().items_center().gap(px(2.)).p(px(4.)).bg(rgb(c.panel))
+pub fn measure_candidates(w:&Window, f:&Frame, sz:f32, bounds:(f32,f32))->CandidateLayout {
+    let widths = f.choices.iter().map(|text|{
+        let run = TextRun {
+            len: text.len(), font: font(FAMILY), color: rgb(0).into(),
+            background_color: None, underline: None, strikethrough: None,
+        };
+        f32::from(w.text_system().layout_line(text.clone(), px(sz), &[run], None).width)
+    }).collect();
+    CandidateLayout::fit(widths, sz, bounds)
+}
+pub fn candidates(f:&Frame,sz:f32,c:Colors,layout:&CandidateLayout,click:impl Fn(usize,&mut Window,&mut App)+Clone+'static)->Div {
+    let mut menu=div().flex().flex_col().gap(px(2.)).p(px(4.)).bg(rgb(c.panel))
         .border_1().border_color(rgb(c.border)).rounded(px(8.)).font_family(FAMILY).text_size(px(sz));
-    for (i,text) in f.choices.iter().enumerate(){
-        let selected=f.selected==i;
-        let cb=click.clone();
-        line=line.child(div().id(("word",i)).flex().items_center().gap(px(5.)).px(px(8.))
-            .h(px(sz+14.)).rounded(px(5.)).cursor_pointer()
-            .when(selected,|b|b.bg(rgb(c.active)))
-            .when(!selected,|b|b.hover(move |b|b.bg(rgb(c.hover))))
-            .child(div().font_family("Segoe UI").text_size(px(12.)).text_color(rgb(if selected{c.accent}else{c.dim})).child((i+1).to_string()))
-            .child(div().text_color(rgb(c.fg)).whitespace_nowrap().child(text.clone()))
-            .on_mouse_down(MouseButton::Left,move|_,w,cx|cb(i,w,cx)));
+    for row in &layout.rows {
+        let mut line=div().flex().flex_none().items_center().gap(px(2.));
+        for i in row.clone() {
+            let selected=f.selected==i;
+            let cb=click.clone();
+            line=line.child(div().id(("word",i)).flex().flex_none().items_center().gap(px(5.)).px(px(8.))
+                .w(px(layout.cells[i])).h(px(sz+14.)).rounded(px(5.)).cursor_pointer()
+                .when(selected,|b|b.bg(rgb(c.active)))
+                .when(!selected,|b|b.hover(move |b|b.bg(rgb(c.hover))))
+                .child(div().flex_none().w(px(10.)).font_family("Segoe UI").text_size(px(12.)).text_color(rgb(if selected{c.accent}else{c.dim})).child((i+1).to_string()))
+                .child(div().min_w_0().text_color(rgb(c.fg)).truncate().child(f.choices[i].clone()))
+                .on_mouse_down(MouseButton::Left,move|_,w,cx|cb(i,w,cx)));
+        }
+        menu=menu.child(line);
     }
-    line
+    menu
 }
 pub fn emoji_panel(
     panel:&EmojiPanel,

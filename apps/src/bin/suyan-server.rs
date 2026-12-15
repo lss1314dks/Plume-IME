@@ -22,9 +22,9 @@ struct Popup {
     click_serial: Rc<Cell<u32>>,
     cfg: Settings,
     a: suyan_core::Anchor,
-    width: f32,
+    layout: CandidateLayout,
     visible: bool,
-    placed: Option<(suyan_core::Anchor, i32, i32)>,
+    placed: Option<(suyan_core::Anchor, native::WorkArea, i32, i32)>,
 }
 impl Render for Popup {
     fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -51,6 +51,7 @@ impl Render for Popup {
                 &self.f,
                 self.cfg.font as f32,
                 c,
+                &self.layout,
                 move |i, _, _| native::choose(a, i, seq.get()),
             )
         }
@@ -128,7 +129,7 @@ fn main() {
                     click_serial: Rc::default(),
                     cfg: Settings::default(),
                     a: suyan_core::Anchor::default(),
-                    width: 0.,
+                    layout: CandidateLayout::default(),
                     visible: false,
                     placed: None,
                 })
@@ -174,6 +175,12 @@ fn main() {
                         match display {
                             Display::Show(f, emoji, cfg, a) => {
                                 perf::mark("ui", f.serial);
+                                let Some(area) = native::work_area(a) else {
+                                    native::hide(hwnd);
+                                    v.visible = false;
+                                    v.placed = None;
+                                    return None;
+                                };
                                 let is_emoji = emoji.is_some();
                                 let (width, height, text_changed) = if is_emoji {
                                     (EMOJI_PANEL_WIDTH, EMOJI_PANEL_HEIGHT, v.emoji != emoji)
@@ -182,35 +189,14 @@ fn main() {
                                     let text_changed = v.emoji.is_some()
                                         || v.f.choices != f.choices
                                         || v.cfg.font != cfg.font
-                                        || v.width == 0.;
-                                    let width = if text_changed {
-                                        10. + f.choices
-                                            .iter()
-                                            .map(|t| {
-                                                let run = TextRun {
-                                                    len: t.len(),
-                                                    font: font(FAMILY),
-                                                    color: rgb(0).into(),
-                                                    background_color: None,
-                                                    underline: None,
-                                                    strikethrough: None,
-                                                };
-                                                let line = w.text_system().layout_line(
-                                                    t.clone(),
-                                                    px(sz),
-                                                    &[run],
-                                                    None,
-                                                );
-                                                f32::from(line.width).ceil() + 30.
-                                            })
-                                            .sum::<f32>()
-                                    } else {
-                                        v.width
-                                    };
-                                    (width, sz + 24., text_changed)
+                                        || v.placed.is_none_or(|(_, old, ..)| old != area);
+                                    if text_changed {
+                                        v.layout = measure_candidates(w, &f, sz, area.logical());
+                                    }
+                                    (v.layout.width, v.layout.height, text_changed)
                                 };
                                 perf::mark("layout", f.serial);
-                                let key = (a, width.ceil() as i32, height.ceil() as i32);
+                                let key = (a, area, width.ceil() as i32, height.ceil() as i32);
                                 let place_needed = !v.visible || v.placed != Some(key);
                                 let visual_changed = text_changed
                                     || !v.visible
@@ -227,11 +213,10 @@ fn main() {
                                 v.emoji = emoji;
                                 v.a = a;
                                 v.cfg = cfg;
-                                v.width = if is_emoji { 0. } else { width };
                                 v.visible = true;
                                 v.placed = Some(key);
                                 if place_needed {
-                                    Some((hwnd, a, width, height, v.f.serial))
+                                    Some((hwnd, a, area, width, height, v.f.serial))
                                 } else {
                                     if visual_changed {
                                         perf::mark("refresh", v.f.serial);
@@ -253,9 +238,9 @@ fn main() {
                         }
                     })
                 });
-                if let Ok(Some((h, a, width, height, serial))) = change {
+                if let Ok(Some((h, a, area, width, height, serial))) = change {
                     perf::mark("place", serial);
-                    let shown = native::place(h, a, width, height);
+                    let shown = native::place(h, a, area, width, height);
                     let _ = cx.update(|cx| {
                         window.update(cx, |v, w, cx| {
                             if shown {
