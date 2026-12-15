@@ -201,8 +201,8 @@
   <g filter="url(#cardShadow)">
     <rect x="28" y="486" width="400" height="114" rx="12" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1.3"/>
     <rect x="28" y="486" width="400" height="4" rx="2" fill="#2563EB"/>
-    <text x="44" y="514" class="f card-title">GPUI 四分页设置中心</text>
-    <text x="206" y="514" class="mono card-sub">plume-settings.exe</text>
+    <text x="44" y="514" class="f card-title">WebView2 轻量设置中心</text>
+    <text x="220" y="514" class="mono card-sub">plume-settings.exe</text>
 
     <!-- 4 Mini Tab Pills -->
     <rect x="44" y="528" width="72" height="24" rx="6" fill="#1479ED"/>
@@ -214,7 +214,7 @@
     <rect x="280" y="528" width="76" height="24" rx="6" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1"/>
     <text x="318" y="544" text-anchor="middle" class="f pill-text" fill="#1D4ED8">词库管理</text>
 
-    <text x="44" y="576" class="f item">实时候选预览 · 模糊音总开关 · 短语编辑器 · 拖拽导入 TXT/TSV</text>
+    <text x="44" y="576" class="f item">实时候选预览 · 模糊音开关 · 内嵌短语编辑 · 拖拽导入词库</text>
   </g>
 
   <!-- Arrow: Settings -> Local Data -->
