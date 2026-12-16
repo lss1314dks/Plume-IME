@@ -1,12 +1,10 @@
 #![windows_subsystem = "windows"]
-use gpui::{prelude::*, *};
-use suyan::{broker::Display, *};
+#[cfg(not(any(feature = "native-popup", feature = "gpui-popup")))]
+compile_error!("suyan-server requires either the `native-popup` or `gpui-popup` feature.");
+
+use suyan::broker::Display;
+use suyan::*;
 use suyan_core::*;
-use std::{
-    cell::Cell,
-    rc::Rc,
-    time::{Duration, Instant},
-};
 use windows::{
     Win32::{
         Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
@@ -14,50 +12,6 @@ use windows::{
     },
     core::w,
 };
-struct Popup {
-    f: Frame,
-    emoji: Option<EmojiPanel>,
-    // A new candidate list gets its own token. Old mouse handlers must never
-    // select an index from a newer list while a redraw is pending.
-    click_serial: Rc<Cell<u32>>,
-    cfg: Settings,
-    a: suyan_core::Anchor,
-    layout: CandidateLayout,
-    visible: bool,
-    placed_area: Option<native::WorkArea>,
-    placed_rect: Option<native::PlacedRect>,
-}
-impl Render for Popup {
-    fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let a = self.a;
-        if self.visible {
-            perf::mark("render", self.f.serial);
-        }
-        let seq = self.click_serial.clone();
-        let c = palette(w, &self.cfg);
-        if std::env::var_os("SUYAN_DEBUG_WINDOW").is_some() {
-            eprintln!("drawing {} {:?}", self.f.choices.len(), w.viewport_size());
-        }
-        if let Some(panel) = &self.emoji {
-            let seq_pick = seq.clone();
-            let seq_cmd = seq;
-            emoji_panel(
-                panel,
-                c,
-                move |id, _, _| native::pick_emoji(a, id, seq_pick.get()),
-                move |cmd, _, _| native::emoji_cmd(a, cmd, seq_cmd.get()),
-            )
-        } else {
-            candidates(
-                &self.f,
-                self.cfg.font as f32,
-                c,
-                &self.layout,
-                move |i, _, _| native::choose(a, i, seq.get()),
-            )
-        }
-    }
-}
 
 // Elevated installers can start a process whose pipe cannot be opened by a
 // normal editor. Refuse that instance before it takes the session mutex.
@@ -88,26 +42,67 @@ fn elevated() -> windows::core::Result<bool> {
         Ok(kind == TokenElevationTypeFull)
     }
 }
-fn main() {
-    if std::env::args().nth(1).as_deref() == Some("--stop") {
-        ipc::control(suyan_core::Action::Shutdown);
-        return;
-    }
-    if elevated().unwrap_or(true) {
-        return;
-    }
-    let Ok(_mutex) = (unsafe { CreateMutexW(None, false, w!("Local\\SuyanIME.Server.1")) }) else {
-        return;
+
+#[cfg(all(feature = "native-popup", not(feature = "gpui-popup")))]
+fn run_ui(rx: async_channel::Receiver<Display>) {
+    let _ = suyan::popup::window::run(rx);
+}
+
+#[cfg(feature = "gpui-popup")]
+fn run_ui(rx: async_channel::Receiver<Display>) {
+    use gpui::{prelude::*, *};
+    use suyan::broker::Display;
+    use std::{
+        cell::Cell,
+        rc::Rc,
+        time::{Duration, Instant},
     };
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        return;
+
+    struct Popup {
+        f: Frame,
+        emoji: Option<EmojiPanel>,
+        // A new candidate list gets its own token. Old mouse handlers must never
+        // select an index from a newer list while a redraw is pending.
+        click_serial: Rc<Cell<u32>>,
+        cfg: Settings,
+        a: suyan_core::Anchor,
+        layout: CandidateLayout,
+        visible: bool,
+        placed_area: Option<native::WorkArea>,
+        placed_rect: Option<native::PlacedRect>,
     }
-    let (tx, rx) = async_channel::unbounded();
-    let worker = std::thread::spawn(move || {
-        if broker::start(tx.clone()).is_err() {
-            let _ = tx.try_send(Display::Quit);
+    impl Render for Popup {
+        fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let a = self.a;
+            if self.visible {
+                perf::mark("render", self.f.serial);
+            }
+            let seq = self.click_serial.clone();
+            let c = palette(w, &self.cfg);
+            if std::env::var_os("SUYAN_DEBUG_WINDOW").is_some() {
+                eprintln!("drawing {} {:?}", self.f.choices.len(), w.viewport_size());
+            }
+            if let Some(panel) = &self.emoji {
+                let seq_pick = seq.clone();
+                let seq_cmd = seq;
+                emoji_panel(
+                    panel,
+                    c,
+                    move |id, _, _| native::pick_emoji(a, id, seq_pick.get()),
+                    move |cmd, _, _| native::emoji_cmd(a, cmd, seq_cmd.get()),
+                )
+            } else {
+                candidates(
+                    &self.f,
+                    self.cfg.font as f32,
+                    c,
+                    &self.layout,
+                    move |i, _, _| native::choose(a, i, seq.get()),
+                )
+            }
         }
-    });
+    }
+
     gpui_platform::application().run(move |cx| {
         let opening = cx.open_window(
             WindowOptions {
@@ -271,6 +266,29 @@ fn main() {
         })
         .detach();
     });
+}
+
+fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--stop") {
+        ipc::control(suyan_core::Action::Shutdown);
+        return;
+    }
+    if elevated().unwrap_or(true) {
+        return;
+    }
+    let Ok(_mutex) = (unsafe { CreateMutexW(None, false, w!("Local\\SuyanIME.Server.1")) }) else {
+        return;
+    };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        return;
+    }
+    let (tx, rx) = async_channel::unbounded();
+    let worker = std::thread::spawn(move || {
+        if broker::start(tx.clone()).is_err() {
+            let _ = tx.try_send(Display::Quit);
+        }
+    });
+    run_ui(rx);
     let _ = ipc::control(suyan_core::Action::Shutdown);
     let _ = worker.join();
 }

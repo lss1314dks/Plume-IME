@@ -2,15 +2,43 @@
 name = "suyan"
 edition.workspace = true
 version.workspace = true
+
+[features]
+default = ["native-popup", "playground"]
+native-popup = []
+gpui-popup = ["dep:gpui", "dep:gpui_platform", "dep:raw-window-handle"]
+playground = ["dep:gpui", "dep:gpui_platform", "dep:raw-window-handle"]
+
+[[bin]]
+name = "suyan-server"
+path = "src/bin/suyan-server.rs"
+
+[[bin]]
+name = "suyan-playground"
+path = "src/bin/suyan-playground.rs"
+required-features = ["playground"]
+
 [dependencies]
 suyan-core.workspace = true
 suyan-engine.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
-gpui = { package = "gpui-pre", version = "=0.3.16", default-features = false }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16" }
-raw-window-handle = "0.6"
-windows = { workspace = true, features = ["Win32_System_SystemInformation","Win32_UI_Controls","Win32_UI_Shell","Win32_Graphics_Gdi","Win32_UI_HiDpi","Win32_System_Registry","Win32_Graphics_Dwm"] }
+gpui = { package = "gpui-pre", version = "=0.3.16", default-features = false, optional = true }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", optional = true }
+raw-window-handle = { version = "0.6", optional = true }
+windows = { workspace = true, features = [
+    "Win32_System_SystemInformation",
+    "Win32_UI_Controls",
+    "Win32_UI_Shell",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_HiDpi",
+    "Win32_System_Registry",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dxgi_Common",
+] }
 async-channel = '2'
 
 [dev-dependencies]

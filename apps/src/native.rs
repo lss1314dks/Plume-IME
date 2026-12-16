@@ -1,3 +1,4 @@
+#[cfg(any(feature = "gpui-popup", feature = "playground"))]
 use raw_window_handle::{HasWindowHandle,RawWindowHandle};
 use suyan_core::*;
 use std::{cell::Cell, time::Duration};
@@ -7,6 +8,7 @@ use windows::Win32::{
     Graphics::{Gdi::*,Dwm::*},
     System::Threading::*,
 };
+#[cfg(any(feature = "gpui-popup", feature = "playground"))]
 pub fn handle(window:&gpui::Window)->HWND{
     match HasWindowHandle::window_handle(window).unwrap().as_raw(){
         RawWindowHandle::Win32(h)=>HWND(h.hwnd.get() as _),_=>unreachable!()
@@ -32,6 +34,9 @@ impl WorkArea {
     pub fn logical(self)->(f32,f32) {
         let r=self.rect;
         ((r.right-r.left) as f32/self.scale, (r.bottom-r.top) as f32/self.scale)
+    }
+    pub fn scale(self)->f32 {
+        self.scale
     }
     pub fn min_update_interval(self)->Duration {
         if self.hz>=60 {
@@ -67,9 +72,12 @@ pub fn compute_rect(a:Anchor,area:WorkArea,width:f32,height:f32)->PlacedRect {
     let y=if a.bottom+gap+t<=r.bottom{a.bottom+gap}else{a.top-gap-t}.clamp(r.top,r.bottom-t);
     PlacedRect{owner:a.owner,x,y,w,h:t}
 }
+pub fn owner_active(owner:i64)->bool{unsafe{
+    let owner=HWND(owner as _);
+    owner.is_invalid()||(IsWindow(Some(owner)).as_bool()&&GetAncestor(owner,GA_ROOT)==GetAncestor(GetForegroundWindow(),GA_ROOT))
+}}
 pub fn place(h:HWND,prev:Option<PlacedRect>,next:PlacedRect)->bool{unsafe{
-    let owner=HWND(next.owner as _);
-    if !owner.is_invalid() && (!IsWindow(Some(owner)).as_bool()||GetAncestor(owner,GA_ROOT)!=GetAncestor(GetForegroundWindow(),GA_ROOT)){
+    if !owner_active(next.owner){
         hide(h);return false;
     }
     if prev.is_none_or(|p|p.owner!=next.owner) {
