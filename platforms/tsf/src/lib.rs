@@ -18,7 +18,7 @@ struct State {
     tap:RefCell<ShiftTap>,current:RefCell<Frame>,sink:Cell<HWND>,
     ui:Cell<Option<u32>>, visible:Cell<bool>, layout:Cell<Option<u32>>,last:Cell<Option<Anchor>>,
     button:RefCell<Option<ITfLangBarItem>>,button_sink:RefCell<Option<ITfLangBarItemSink>>,
-    flags:Cell<u32>,retry:Cell<u64>,busy:Cell<bool>,last_digit:Cell<bool>
+    flags:Cell<u32>,retry:Cell<u64>,busy:Cell<bool>,last_digit:Cell<bool>,within_app:Cell<bool>
 }
 impl State{
     fn ask(&self,action:Action)->Option<Frame>{
@@ -42,7 +42,8 @@ impl State{
         if self.connected.get(){return true}
         if self.secure.get(){return false}
         let exe=std::env::current_exe().unwrap_or_default().to_string_lossy().to_lowercase();
-        if let Some(f)=self.ask(Action::Focus(exe)){
+        let action=if self.within_app.replace(false){Action::FocusControl(exe)}else{Action::Focus(exe)};
+        if let Some(f)=self.ask(action){
             self.connected.set(true);self.had_session.set(true);self.set_frame(f);return true
         }
         unsafe{
@@ -59,10 +60,14 @@ impl State{
             && let Ok(um)=m.cast::<ITfUIElementMgr>(){unsafe{let _=um.EndUIElement(id);}}
         self.last.set(None);
     }
-    fn reset(self:&Rc<Self>){
+    fn reset(self:&Rc<Self>){self.reset_with(false);}
+    fn reset_with(self:&Rc<Self>,within_app:bool){
         self.tap.replace(ShiftTap::default());
         self.end_ui();
-        if self.had_session.replace(false){self.ask(Action::Blur);}
+        if self.had_session.replace(false){
+            self.ask(if within_app{Action::BlurControl}else{Action::Blur});
+        }
+        self.within_app.set(within_app);
         self.connected.set(false);
         self.last_digit.set(false);
         let english = self.current.borrow().english;
@@ -79,7 +84,7 @@ impl State{
     }
     fn bind(self:&Rc<Self>,c:&ITfContext){
         if self.context.borrow().as_ref()==Some(c){return}
-        if self.context.borrow().is_some(){self.reset();}
+        if self.context.borrow().is_some(){self.reset_with(true);}
         self.context.replace(Some(c.clone()));
         if let Ok(source)=c.cast::<ITfSource>(){
             let sink:ITfTextLayoutSink=edit::Layout(Rc::downgrade(self)).into();
@@ -142,7 +147,11 @@ impl ITfThreadMgrEventSink_Impl for Service_Impl{
     fn OnInitDocumentMgr(&self,_:Ref<ITfDocumentMgr>)->Result<()>{Ok(())}
     fn OnUninitDocumentMgr(&self,_:Ref<ITfDocumentMgr>)->Result<()>{Ok(())}
     fn OnSetFocus(&self,m:Ref<ITfDocumentMgr>,old:Ref<ITfDocumentMgr>)->Result<()>{
-        if m.as_ref()!=old.as_ref(){self.state.reset();if m.as_ref().is_some(){self.state.focus();}}
+        if m.as_ref()!=old.as_ref(){
+            let within_app = m.as_ref().is_some() && old.as_ref().is_some();
+            self.state.reset_with(within_app);
+            if m.as_ref().is_some(){self.state.focus();}
+        }
         Ok(())
     }
     fn OnPushContext(&self,_:Ref<ITfContext>)->Result<()>{Ok(())}

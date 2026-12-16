@@ -1,7 +1,12 @@
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf,fs,io};
+pub mod app_rules;
 pub mod dictionaries;
 pub mod ipc;mod peer;
+pub use app_rules::{
+    AppLanguageMode, AppLanguageRule, AppModeTracker, app_basename, effective_app_mode,
+    match_app_rule, normalize_app_key, sanitize_app_rules,
+};
 
 pub fn parse_phrase(line: &str) -> Option<(&str, &str)> {
     let (code, text) = line.trim_start_matches('\u{feff}').trim().split_once(char::is_whitespace)?;
@@ -24,10 +29,13 @@ pub struct Settings {
     pub page:usize,pub font:u8,pub theme:Theme,
     pub fuzzy_retroflex:bool, pub fuzzy_nasals:bool, pub fuzzy_n_l:bool,
     pub emoji_picker: bool, pub emoji_history: bool,
+    pub literal_protection: bool,
+    pub app_rules: Vec<AppLanguageRule>,
 }
 impl Default for Settings {
     fn default()->Self{Self{remember:true,chinese_punctuation:true,fuzzy:false,learning:true,page:5,font:16,theme:Theme::System,
-        fuzzy_retroflex:true, fuzzy_nasals:true, fuzzy_n_l:true, emoji_picker: true, emoji_history: true}}
+        fuzzy_retroflex:true, fuzzy_nasals:true, fuzzy_n_l:true, emoji_picker: true, emoji_history: true,
+        literal_protection: true, app_rules: Vec::new()}}
 }
 impl Settings {
     // Old settings with just fuzzy=true enable all three groups.
@@ -36,12 +44,22 @@ impl Settings {
         u8::from(self.fuzzy_retroflex) | (u8::from(self.fuzzy_nasals)<<1) | (u8::from(self.fuzzy_n_l)<<2)
     }
     pub fn load()->Self {
-        let mut r:Self=fs::read_to_string(home().join("settings.toml")).ok().and_then(|s|toml::from_str(&s).ok()).unwrap_or_default();
-        r.font=r.font.clamp(14,22);r.page=r.page.clamp(5,9);r
+        let mut r:Self=fs::read_to_string(home().join("settings.toml")).ok().and_then(|s|Self::from_toml_str(&s).ok()).unwrap_or_default();
+        r.font=r.font.clamp(14,22);r.page=r.page.clamp(5,9);r.app_rules=sanitize_app_rules(r.app_rules);r
+    }
+    pub fn from_toml_str(s: &str) -> Result<Self, toml::de::Error> {
+        let mut r: Self = toml::from_str(s)?;
+        r.font = r.font.clamp(14, 22);
+        r.page = r.page.clamp(5, 9);
+        r.app_rules = sanitize_app_rules(r.app_rules);
+        Ok(r)
+    }
+    pub fn to_toml_string(&self) -> Result<String, toml::ser::Error> {
+        toml::to_string(self)
     }
     pub fn save(&self)->io::Result<()>{
         fs::create_dir_all(home())?;
-        fs::write(home().join("settings.tmp"),toml::to_string(self).map_err(io::Error::other)?)?;
+        fs::write(home().join("settings.tmp"),self.to_toml_string().map_err(io::Error::other)?)?;
         fs::rename(home().join("settings.tmp"),home().join("settings.toml"))
     }
 }
@@ -59,6 +77,8 @@ pub enum Key {
     Shift,Width,Punctuation,
     // Literal half-width numeric separator or keypad arithmetic operator.
     Numpad(char),
+    // Idle slash immediately following an IPv4 address or IPv4:port in the host editor.
+    LiteralSlash,
     PickEmoji(u16),
     EmojiTab(u8),
     NextTab,
@@ -68,7 +88,7 @@ pub enum Key {
 pub struct Anchor {pub owner:i64,pub sink:i64,pub left:i32,pub top:i32,pub bottom:i32}
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub enum Action {
-    Focus(String),Input(Key),Show(Anchor),Hide,Blur,Reload,ReloadSettings,Ping,Shutdown
+    Focus(String),FocusControl(String),Input(Key),Show(Anchor),Hide,Blur,BlurControl,Reload,ReloadSettings,Ping,Shutdown
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct Request{pub session:u64,pub serial:u32,pub action:Action}
@@ -145,6 +165,46 @@ pub fn clear_emoji_files(path: &std::path::Path) -> io::Result<()> {
     Ok(())
 }
 
+pub fn is_ipv4_or_port(s: &str) -> bool {
+    let (host, port) = match s.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (s, None),
+    };
+    if let Some(p) = port {
+        if p.is_empty() || p.len() > 5 || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        let Ok(num) = p.parse::<u32>() else { return false };
+        if num == 0 || num > 65535 {
+            return false;
+        }
+    }
+    let mut parts = host.split('.');
+    let mut count = 0usize;
+    for part in &mut parts {
+        count += 1;
+        if count > 4 || part.is_empty() || part.len() > 3 || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        if part.parse::<u8>().is_err() {
+            return false;
+        }
+    }
+    count == 4
+}
+
+pub fn ends_with_ipv4_or_port(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut start = bytes.len();
+    while start > 0 && matches!(bytes[start - 1], b'0'..=b'9' | b'.' | b':') {
+        start -= 1;
+    }
+    if start > 0 && bytes[start - 1].is_ascii_alphabetic() {
+        return false;
+    }
+    is_ipv4_or_port(&s[start..])
+}
+
 #[derive(Default)]
 pub struct ShiftTap(bool);
 impl ShiftTap {
@@ -166,13 +226,34 @@ mod tests{
     }
     #[test] fn emoji_settings_and_frame_defaults(){
         let s: Settings = toml::from_str("").unwrap();
-        assert!(s.emoji_picker && s.emoji_history);
+        assert!(s.emoji_picker && s.emoji_history && s.literal_protection && s.app_rules.is_empty());
         let private: Settings = toml::from_str("emoji_history = false").unwrap();
-        assert!(!private.emoji_history && private.emoji_picker && private.learning);
-        let s_off: Settings = toml::from_str("emoji_picker = false\n").unwrap();
-        assert!(!s_off.emoji_picker);
+        assert!(!private.emoji_history && private.emoji_picker && private.learning && private.literal_protection);
+        let s_off: Settings = toml::from_str("emoji_picker = false\nliteral_protection = false\n").unwrap();
+        assert!(!s_off.emoji_picker && !s_off.literal_protection);
         let f: Frame = serde_json::from_str(r#"{"eaten":true,"commit":"","preedit":":","caret":1,"choices":[],"selected":0,"page":0,"more":false,"english":false,"serial":1}"#).unwrap();
         assert!(!f.emoji);
+    }
+    #[test] fn legacy_settings_upgrade_and_ipv4_detection() {
+        let legacy: Settings = toml::from_str(
+            "remember = true\nchinese_punctuation = true\nfuzzy = true\nlearning = false\npage = 7\nfont = 18\ntheme = \"Dark\"\n"
+        ).unwrap();
+        assert!(legacy.remember && legacy.chinese_punctuation && legacy.fuzzy && !legacy.learning);
+        assert_eq!(legacy.page, 7);
+        assert_eq!(legacy.font, 18);
+        assert_eq!(legacy.theme, Theme::Dark);
+        assert!(legacy.literal_protection);
+        assert!(legacy.app_rules.is_empty());
+
+        assert!(is_ipv4_or_port("127.0.0.1"));
+        assert!(is_ipv4_or_port("127.0.0.1:8080"));
+        assert!(is_ipv4_or_port("0.0.0.0:3000"));
+        assert!(ends_with_ipv4_or_port("访问127.0.0.1:8080"));
+        assert!(!is_ipv4_or_port("999.0.0.1"));
+        assert!(!is_ipv4_or_port("12:30"));
+        assert!(!is_ipv4_or_port("3.14"));
+        assert!(!is_ipv4_or_port("127.0.0.1:0"));
+        assert!(!is_ipv4_or_port("127.0.0.1:70000"));
     }
 }
 

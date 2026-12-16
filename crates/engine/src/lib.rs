@@ -3,6 +3,7 @@ use suyan_core::*;
 use anyhow::{Result,ensure};
 mod emoji;
 mod emoji_aliases;
+mod literal;
 pub use emoji::{configure_emoji_history, emoji_history_dirty, flush_emoji_history};
 
 unsafe extern "C" {
@@ -73,6 +74,7 @@ fn schema(cfg: &Settings) -> (u8, bool) {
 fn session_changed(a: &Settings, b: &Settings) -> bool {
     schema(a) != schema(b) || a.page != b.page
         || a.chinese_punctuation != b.chinese_punctuation || a.emoji_picker != b.emoji_picker
+        || a.literal_protection != b.literal_protection
 }
 
 pub struct Engine {rt:Rc<Runtime>,pub settings:Settings,words:Rc<WordIndex>}
@@ -129,12 +131,16 @@ impl Engine{
             anyhow::bail!("Unable to load the exact spelling schema");
         }
         Ok(Session{_rt:self.rt.clone(),id,exact,schema:schema(cfg),exact_raw:String::new(),promoted:0,words:self.words.clone(),page_size:cfg.page,english,punct_default:cfg.chinese_punctuation,wide:false,
-            chinese:cfg.chinese_punctuation,emoji_enabled:cfg.emoji_picker,emoji:emoji::EmojiSession::default(),frame:Frame{english,..Default::default()},prefix:0,digit:false,quote:[false;2]})
+            chinese:cfg.chinese_punctuation,emoji_enabled:cfg.emoji_picker,emoji:emoji::EmojiSession::default(),
+            literal_enabled:cfg.literal_protection,literal:None,literal_choice_idx:None,literal_inserted:false,recent_ascii:String::new(),
+            frame:Frame{english,..Default::default()},prefix:0,digit:false,quote:[false;2]})
     }
 }
 pub struct Session {
     _rt:Rc<Runtime>, id:usize, exact:usize, exact_raw:String, promoted:usize, page_size:usize, schema:(u8,bool), words:Rc<WordIndex>,
-    punct_default:bool, english:bool,wide:bool,chinese:bool,emoji_enabled:bool,emoji:emoji::EmojiSession,prefix:usize,digit:bool,quote:[bool;2],pub frame:Frame
+    punct_default:bool, english:bool,wide:bool,chinese:bool,emoji_enabled:bool,emoji:emoji::EmojiSession,
+    literal_enabled:bool,literal:Option<literal::LiteralSession>,literal_choice_idx:Option<usize>,literal_inserted:bool,recent_ascii:String,
+    prefix:usize,digit:bool,quote:[bool;2],pub frame:Frame
 }
 pub struct SessionUpdate {
     native: Option<Box<Session>>,
@@ -155,6 +161,7 @@ impl SessionUpdate {
         s.words = self.words;
         s.page_size = self.cfg.page;
         s.emoji_enabled = self.cfg.emoji_picker;
+        s.literal_enabled = self.cfg.literal_protection;
         if s.punct_default != self.cfg.chinese_punctuation {
             s.punct_default = self.cfg.chinese_punctuation;
             s.chinese = s.punct_default;
@@ -166,7 +173,13 @@ impl Drop for Session{fn drop(&mut self){unsafe{
     if self.exact!=0 {sy_free(self.exact);}
 }}}
 impl Session{
-    pub fn reset(&mut self,english:bool){self.english=english;self.chinese=self.punct_default;self.wide=false;self.digit=false;self.quote=[false;2];self.emoji.close();self.frame=self.finish(String::new());}
+    pub fn reset(&mut self,english:bool){self.english=english;self.chinese=self.punct_default;self.wide=false;self.digit=false;self.quote=[false;2];self.emoji.close();self.literal=None;self.literal_choice_idx=None;self.literal_inserted=false;self.recent_ascii.clear();self.frame=self.finish(String::new());}
+    pub fn set_english(&mut self, english: bool) {
+        debug_assert!(self.frame.preedit.is_empty());
+        self.english = english;
+        self.frame.english = english;
+    }
+    pub fn is_english(&self) -> bool { self.english }
     pub fn emoji_panel(&self)->Option<EmojiPanel>{self.emoji.panel()}
     fn emoji_frame(&self)->Frame{
         let preedit=self.emoji.preedit();
@@ -214,14 +227,19 @@ impl Session{
     }
     fn snapshot(&mut self,page:usize,sel:usize)->Frame{
         let mut f=Frame{english:self.english,eaten:true,page,selected:sel,..Default::default()};
-        let raw_cow=unsafe{let p=sy_raw(self.id);if p.is_null(){std::borrow::Cow::Borrowed("")}else{CStr::from_ptr(p).to_string_lossy()}};
-        if raw_cow.is_empty() && self.exact!=0 && !self.exact_raw.is_empty() {
+        let raw=unsafe{let p=sy_raw(self.id);if p.is_null(){String::new()}else{CStr::from_ptr(p).to_string_lossy().into_owned()}};
+        if raw.is_empty() && self.exact!=0 && !self.exact_raw.is_empty() {
             unsafe{sy_clear(self.exact);}
             self.exact_raw.clear();
         }
-        let words=self.words.0.get(raw_cow.as_ref()).map(Vec::as_slice).unwrap_or_default();
-        if page==0 {self.prefix=words.len();}
-        let offset=page*self.page_size;
+        let words=self.words.0.get(raw.as_str()).map(Vec::as_slice).unwrap_or_default();
+        if page==0 {
+            self.prefix=words.len();
+            self.literal_inserted=false;
+            self.literal_choice_idx=None;
+        }
+        let lit_shift=if page>0 && self.literal_inserted {1} else {0};
+        let offset=(page*self.page_size).saturating_sub(lit_shift);
         let start=offset.saturating_sub(self.prefix);
         unsafe{sy_snapshot(self.id,start as i32,self.page_size as i32+1,std::ptr::from_mut(&mut f).cast(),receive)}
         if page==0 && self.prefix==1 && f.choices.first()==words.first(){
@@ -233,23 +251,52 @@ impl Session{
         f.more=f.more || f.choices.len()>self.page_size;
         f.choices.truncate(self.page_size);
         self.promoted = if page==0 && self.exact!=0 {
-            let raw_owned=raw_cow.into_owned();
-            self.exact_rank(&raw_owned,&f)
+            self.exact_rank(&raw,&f)
         } else {0};
         if self.promoted>0 {f.choices[..=self.promoted].rotate_right(1);}
+        if page==0 && self.literal_enabled && !f.preedit.is_empty() && f.preedit.is_ascii()
+            && let Some(idx)=literal::should_inject_literal_candidate(&raw, self.prefix>0, &f.choices)
+        {
+            let pos=idx.min(f.choices.len());
+            f.choices.insert(pos, raw);
+            if f.choices.len()>self.page_size {
+                f.choices.truncate(self.page_size);
+                f.more=true;
+            }
+            self.literal_choice_idx=Some(pos);
+            self.literal_inserted=true;
+        } else if page>0 {
+            self.literal_choice_idx=None;
+        }
         f.selected=f.selected.min(f.choices.len().saturating_sub(1));
         f
     }
     fn choose(&mut self,k:usize)->Frame{
         if k>=self.frame.choices.len(){return self.frame.clone();}
+        if self.frame.page==0 && self.literal_choice_idx==Some(k) {
+            return self.finish(self.frame.choices[k].clone());
+        }
+        let k_adj=if self.frame.page==0 && let Some(idx)=self.literal_choice_idx && k>idx {
+            k-1
+        } else {
+            k
+        };
         // Convert the visual position back to the engine index on every selection path.
-        let original=if k==0 {self.promoted} else if k<=self.promoted {k-1} else {k};
-        let pos=self.frame.page*self.page_size+original;
+        let original=if self.frame.page==0 {
+            if k_adj==0 {self.promoted} else if k_adj<=self.promoted {k_adj-1} else {k_adj}
+        } else {
+            k_adj
+        };
+        let lit_shift=if self.frame.page>0 && self.literal_inserted {1} else {0};
+        let pos=(self.frame.page*self.page_size).saturating_sub(lit_shift)+original;
         if pos<self.prefix {return self.finish(self.frame.choices[k].clone());}
         unsafe{sy_pick(self.id,(pos-self.prefix) as i32);}
         self.snapshot(0,0)
     }
     fn finish(&mut self,text:String)->Frame{
+        self.literal=None;
+        self.literal_choice_idx=None;
+        self.literal_inserted=false;
         unsafe{
             sy_clear(self.id);
             if self.exact!=0 && !self.exact_raw.is_empty() {
@@ -259,6 +306,17 @@ impl Session{
         }
         Frame{eaten:true,english:self.english,commit:text,..Default::default()}
     }
+    fn track_recent_ascii(&mut self, ch: Option<char>) {
+        match ch {
+            Some(c) if c.is_ascii_digit() || matches!(c, '.' | ':') => {
+                if self.recent_ascii.len() >= 32 {
+                    self.recent_ascii.drain(..16);
+                }
+                self.recent_ascii.push(c);
+            }
+            _ => self.recent_ascii.clear(),
+        }
+    }
     fn punct(&mut self,c:char)->String{
         punct_char(self.chinese,self.wide,self.digit,&mut self.quote,c)
     }
@@ -266,6 +324,7 @@ impl Session{
         use Key::*;
         self.frame.commit.clear();
         if self.emoji.is_active() {
+            self.recent_ascii.clear();
             let f = match key {
                 Width | Punctuation => {
                     if matches!(key, Width) { self.wide = !self.wide } else { self.chinese = !self.chinese }
@@ -290,13 +349,90 @@ impl Session{
             self.frame = f.clone();
             return f;
         }
+        if self.literal.is_some() {
+            self.recent_ascii.clear();
+            let f = match key {
+                Width | Punctuation => {
+                    if matches!(key, Width) { self.wide = !self.wide } else { self.chinese = !self.chinese }
+                    self.literal.as_ref().unwrap().frame(self.english, self.wide)
+                }
+                _ => {
+                    let (chinese, wide, digit, quote) = (self.chinese, self.wide, self.digit, &mut self.quote);
+                    let action = self.literal.as_mut().unwrap().handle(key, |c| punct_char(chinese, wide, digit, quote, c));
+                    match action {
+                        literal::LiteralAction::Stay => self.literal.as_ref().unwrap().frame(self.english, self.wide),
+                        literal::LiteralAction::Commit(text) => self.finish(text),
+                        literal::LiteralAction::ToggleEnglish(text) => {
+                            self.english = !self.english;
+                            self.finish(text)
+                        }
+                        literal::LiteralAction::RevertToRime(raw) => {
+                            self.literal = None;
+                            if let Ok(input) = CString::new(raw.as_str()) {
+                                unsafe { sy_set_input(self.id, input.as_ptr()); }
+                                self.snapshot(0, 0)
+                            } else {
+                                self.finish(String::new())
+                            }
+                        }
+                    }
+                }
+            };
+            self.digit = false;
+            let mut f = f;
+            f.english = self.english;
+            f.wide = self.wide;
+            self.frame = f.clone();
+            return f;
+        }
         let active=!self.frame.preedit.is_empty();
+        if self.literal_enabled && !self.english && active && self.frame.preedit.is_ascii() {
+            let raw = self.raw();
+            let top_choice = self.frame.choices.first().map(String::as_str);
+            let (chinese, wide, digit) = (self.chinese, self.wide, self.digit);
+            let mut quote_preview = self.quote;
+            if let Some(lit) = literal::LiteralSession::try_enter_from_composition(
+                &raw,
+                &key,
+                top_choice,
+                |c| punct_char(chinese, wide, digit, &mut quote_preview, c),
+            ) {
+                unsafe {
+                    sy_clear(self.id);
+                    if self.exact != 0 && !self.exact_raw.is_empty() {
+                        sy_clear(self.exact);
+                        self.exact_raw.clear();
+                    }
+                }
+                self.literal_choice_idx = None;
+                self.literal_inserted = false;
+                self.digit = false;
+                self.recent_ascii.clear();
+                let f = lit.frame(self.english, self.wide);
+                self.literal = Some(lit);
+                self.frame = f.clone();
+                return f;
+            }
+        }
         let (p,s)=(self.frame.page,self.frame.selected);
         let pass=||Frame::default();
         let f=match key{
             Shift=>{let raw=self.raw();self.english=!self.english;self.finish(raw)}
             _ if self.english=>pass(),
             Width|Punctuation=>{if matches!(key,Width){self.wide=!self.wide}else{self.chinese=!self.chinese} self.frame.clone()}
+            LiteralSlash if !active && self.literal_enabled => {
+                let lit = literal::LiteralSession::enter_ip_slash();
+                let f = lit.frame(self.english, self.wide);
+                self.literal = Some(lit);
+                f
+            }
+            LiteralSlash => self.finish("/".into()),
+            Char('/') if !active && self.literal_enabled && ends_with_ipv4_or_port(&self.recent_ascii) => {
+                let lit = literal::LiteralSession::enter_ip_slash();
+                let f = lit.frame(self.english, self.wide);
+                self.literal = Some(lit);
+                f
+            }
             Char(':') if !active && !self.digit && self.emoji_enabled => {
                 self.emoji.open();
                 self.emoji_frame()
@@ -336,6 +472,18 @@ impl Session{
             _=>pass()
         };
         self.digit=matches!(key,Char('0'..='9'))&&!active;
+        if !active && !self.english && !f.emoji && f.preedit.is_empty() {
+            match key {
+                Char(c @ '0'..='9') if !self.wide => self.track_recent_ascii(Some(c)),
+                Char(c @ ('.' | ':')) | Numpad(c @ ('.' | ':')) if f.commit == c.to_string() => {
+                    self.track_recent_ascii(Some(c));
+                }
+                Width | Punctuation => {}
+                _ => self.track_recent_ascii(None),
+            }
+        } else {
+            self.track_recent_ascii(None);
+        }
         let mut f=f;f.english=self.english;f.wide=self.wide;
         if matches!(key,Width|Punctuation)&&!self.english{f.eaten=true;}
         self.frame=f.clone();f
@@ -381,6 +529,7 @@ mod tests {
             Settings { page: 9, ..cfg.clone() },
             Settings { chinese_punctuation: false, ..cfg.clone() },
             Settings { emoji_picker: false, ..cfg.clone() },
+            Settings { literal_protection: false, ..cfg.clone() },
         ] {
             assert!(session_changed(&old, &change));
             assert_eq!(schema(&old), schema(&change));
@@ -500,6 +649,139 @@ mod tests {
         assert!(!f.emoji);
         assert_eq!(f.commit, "：");
         assert!(s_off.emoji_panel().is_none());
+
+        // M1 Literal protection integration checks
+        engine.settings.emoji_picker = true;
+        engine.settings.literal_protection = true;
+        engine.settings.fuzzy = false;
+        engine.settings.page = 5;
+        let mut s = engine.session(false).unwrap();
+
+        let type_all = |sess: &mut Session, text: &str, end_key: Option<Key>| -> String {
+            sess.reset(false);
+            let mut out = String::new();
+            for c in text.chars() {
+                let f = sess.input(Key::Char(c));
+                if !f.commit.is_empty() {
+                    out.push_str(&f.commit);
+                } else if !f.eaten {
+                    out.push(c);
+                }
+            }
+            if let Some(k) = end_key {
+                let f = sess.input(k);
+                assert!(f.eaten, "terminal key must be eaten to avoid accidental command execution");
+                if !f.commit.is_empty() {
+                    out.push_str(&f.commit);
+                }
+            }
+            out
+        };
+
+        // 1. Explicit URL, drive path, localhost:port, IP:port + path
+        assert_eq!(
+            type_all(&mut s, "https://example.com/api/v1?a=1&b=2#top", Some(Key::Enter)),
+            "https://example.com/api/v1?a=1&b=2#top"
+        );
+        assert_eq!(
+            type_all(&mut s, "www.github.com/rust-lang/rust", Some(Key::Space)),
+            "www.github.com/rust-lang/rust"
+        );
+        assert_eq!(
+            type_all(&mut s, r"C:\Users\dev\app_v2.rs", Some(Key::Enter)),
+            r"C:\Users\dev\app_v2.rs"
+        );
+        assert_eq!(
+            type_all(&mut s, "D:/work/docs/plan.md", Some(Key::Space)),
+            "D:/work/docs/plan.md"
+        );
+        assert_eq!(
+            type_all(&mut s, "localhost:3000/health", Some(Key::Enter)),
+            "localhost:3000/health"
+        );
+        assert_eq!(
+            type_all(&mut s, "127.0.0.1:8080", None),
+            "127.0.0.1:8080"
+        );
+        assert_eq!(
+            type_all(&mut s, "127.0.0.1:8080/api/v1/status", Some(Key::Enter)),
+            "127.0.0.1:8080/api/v1/status"
+        );
+
+        // 2. Backspace reverts literal recognition back to Rime composition
+        s.reset(false);
+        for c in "https:".chars() { s.input(Key::Char(c)); }
+        assert_eq!(s.frame.preedit, "https:");
+        s.input(Key::Back);
+        assert_eq!(s.raw(), "https");
+        assert!(s.literal.is_none());
+        s.input(Key::Esc);
+
+        for c in r"C:\".chars() { s.input(Key::Char(c)); }
+        assert_eq!(s.frame.preedit, r"C:\");
+        s.input(Key::Back);
+        assert_eq!(s.frame.preedit, "C:");
+        s.input(Key::Back);
+        assert_eq!(s.raw(), "C");
+        assert!(s.literal.is_none());
+        s.input(Key::Esc);
+
+        for c in "user_".chars() { s.input(Key::Char(c)); }
+        assert_eq!(s.frame.preedit, "user_");
+        s.input(Key::Back);
+        assert_eq!(s.raw(), "user");
+        assert!(s.literal.is_none());
+        s.input(Key::Esc);
+
+        // 3. Ambiguous commands & variables provide literal candidate while keeping Chinese & Enter raw
+        for c in "useState".chars() { s.input(Key::Char(c)); }
+        assert_eq!(s.frame.choices.first().map(String::as_str), Some("useState"));
+        assert_eq!(s.input(Key::Space).commit, "useState");
+
+        for c in "fooBar".chars() { s.input(Key::Char(c)); }
+        assert_eq!(s.frame.choices.first().map(String::as_str), Some("fooBar"));
+        assert!(s.frame.choices.len() > 1, "Chinese candidate should remain selectable");
+        assert_eq!(s.input(Key::Enter).commit, "fooBar");
+
+        for c in "ts".chars() { s.input(Key::Char(c)); }
+        assert_ne!(s.frame.choices.first().map(String::as_str), Some("ts"), "must not steal Chinese top choice");
+        let ts_idx = s.frame.choices.iter().position(|c| c == "ts").expect("ts literal candidate");
+        assert_eq!(s.input(Key::Pick(ts_idx)).commit, "ts");
+
+        // 4. Chinese sentence-ending punctuation, time, decimal, emoji, and partial selection priority
+        assert_eq!(type_all(&mut s, "nihao.", None), "你好。");
+        assert_eq!(type_all(&mut s, "12:30", None), "12:30");
+        assert_eq!(type_all(&mut s, "3.14", None), "3.14");
+        assert_eq!(type_all(&mut s, "user_id.", None), "user_id。");
+
+        // Partial selection priority: once Chinese prefix is picked, ':' must NOT enter literal mode.
+        s.reset(false);
+        for c in "woc".chars() { s.input(Key::Char(c)); }
+        // Pick first single-char/prefix candidate if partial, or verify preedit non-ASCII skips literal.
+        s.input(Key::Esc);
+        for c in "woshic".chars() { s.input(Key::Char(c)); }
+        s.input(Key::Pick(1)); // partial selection leaves remaining ascii with Chinese prefix
+        if !s.frame.preedit.is_empty() && !s.frame.preedit.is_ascii() {
+            let f = s.input(Key::Char(':'));
+            assert!(s.literal.is_none());
+            assert!(f.commit.ends_with('：'));
+        } else {
+            s.input(Key::Esc);
+        }
+
+        // Emoji ':' still works cleanly when idle and not preceded by a digit
+        s.reset(false);
+        let f = s.input(Key::Char(':'));
+        assert!(f.emoji);
+        s.input(Key::Esc);
+
+        // Turning off literal_protection restores legacy punctuation behavior
+        engine.settings.literal_protection = false;
+        let mut s_legacy = engine.session(false).unwrap();
+        for c in "https".chars() { s_legacy.input(Key::Char(c)); }
+        let f = s_legacy.input(Key::Char(':'));
+        assert!(f.commit.ends_with('：'));
+        assert!(f.preedit.is_empty());
     }
 }
 
