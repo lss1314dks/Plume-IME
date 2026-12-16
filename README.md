@@ -4,11 +4,11 @@
 
 # 轻羽输入法 · Plume IME
 
-**面向 Windows 的本地简体中文拼音输入法：无广告、打字快、高刷不掉帧，适合日常办公和写代码**
+**面向 Windows 的本地简体中文拼音输入法：无广告、打字快、原生候选框，适合日常办公和写代码**
 
 [![Version](https://img.shields.io/github/v/release/lss1314dks/Plume-IME?color=0067C0&style=flat-square)](https://github.com/lss1314dks/Plume-IME/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20(x64%20%26%20x86)-0078D6?style=flat-square)](CONTRIBUTING.md)
-[![Stack](https://img.shields.io/badge/built%20with-Rust%20%2B%20GPUI%20%2B%20WebView2%20%2B%20TSF-EA580C?style=flat-square)](Cargo.toml)
+[![Stack](https://img.shields.io/badge/built%20with-Rust%20%2B%20Win32%20%2B%20WebView2%20%2B%20TSF-EA580C?style=flat-square)](Cargo.toml)
 [![Engine](https://img.shields.io/badge/engine-librime%201.18.0%20(Patched)-16A34A?style=flat-square)](patches/librime-1.18.0)
 [![Privacy](https://img.shields.io/badge/typing-offline-0F766E?style=flat-square)](SECURITY.md)
 
@@ -16,9 +16,9 @@
 
 <br>
 
-<img src="docs/preview-ui.png" width="880" alt="轻羽输入法 (Plume IME) 设置中心：左侧为浅色输入设置，右侧为深色候选外观与实时预览">
+<img src="docs/preview-input.png" width="880" alt="轻羽输入法输入设置中的应用语言规则和开发原文保护">
 
-<sub>轻量设置中心：左侧为浅色「输入设置」，右侧为深色「候选外观」及实时候选栏预览（候选框与 Emoji 面板继续保持原生 GPUI 120 FPS 渲染）</sub>
+<sub>输入设置 · 应用语言规则与开发原文保护</sub>
 
 </div>
 
@@ -32,8 +32,8 @@
 | --- | --- |
 | **干净、无打扰** | 没有悬浮工具条、没有广告弹窗、没有后台上报；未上屏拼音直接留在光标处，候选框只显示候选词 |
 | **打字全程离线，更新由你决定** | 日常输入、词频学习、常用表情记录全部保存在本机；只有你手动点击「检查更新」时，才会连 GitHub 查正式版并校验 SHA-256 |
-| **高刷跟手、长句不卡** | 高刷屏下候选框可持续跑在 **120 FPS**（15 分钟均值 `119.97 FPS`）；引擎长句计算 P95 仅 **`0.495 ms`**，连续快打不掉帧、不超时 |
-| **顺手的中英混输与模式记忆** | 单按 `Shift` 切中英文，自动按程序记住状态（编辑器保持英文，聊天保持中文）；内置 85 条开发术语 + 184 条中英混输词，回车保留原始字母；`3.14`、`12:30` 自动半角标点 |
+| **原生候选框** | Windows Release 压测中，服务冷启动至首帧中位数 **107.85 ms**，空闲 3 秒时私有内存 **5.02 MiB**。固定光标每秒更新 144 次，实测 **143.99 FPS** |
+| **顺手的中英混输与模式记忆** | 单按 `Shift` 切中英文，支持按程序指定进入时的语言或记住上次状态（编辑器保持英文，聊天保持中文）；内置 85 条开发术语 + 184 条中英混输词，回车保留原始字母；`3.14`、`12:30` 自动半角标点 |
 | **自带 Emoji 快捷面板** | 中文模式下输入 `:` 直接弹出表情面板，支持英文短码（`:smile`）和拼音（`:xiao`）搜索、分类浏览与常用记忆，`::` 直接打出冒号 |
 | **词库与短语自己掌控** | 拖放导入 UTF-8 `.txt`/`.tsv` 词库（单文件最大 16 MB，纯词自动生成拼音），按文件单独存放、删除和导出；内置自定义短语编辑器，支持迁移微软拼音个人词表 |
 
@@ -41,9 +41,48 @@
 
 ## 性能实测
 
-输入法用起来是否跟手，取决于两件事：**算得快**（按键下去马上出候选）和**画得跟上**（高刷屏上候选框刷新不掉帧、长时间连打不卡顿）。下面分别给出候选框渲染和输入引擎的实测数据，以及可复现的压测方式。
+### 1. 候选框刷新与长时稳定性
 
-### 1. 候选框刷新与长时稳定性（Windows · 120 Hz · Release）
+当前主分支默认使用 Win32、Direct2D 和 DirectWrite 绘制候选框与 Emoji 面板。2026 年 12 月 16 日的 Windows Release 隔离测试中，**从启动服务到画出首帧的中位时间从 615.62 ms 降至 107.85 ms**。同期服务响应 `Ping` 的时间基本不变，主要改善来自界面启动。
+
+#### 启动与内存
+
+| 服务进程指标 | 旧版 GPUI 弹窗 | 原生弹窗 |
+| --- | ---: | ---: |
+| 冷启动至首帧，5 轮中位数 | 615.62 ms | **107.85 ms** |
+| 空闲 3 秒时的私有内存 | 67.04 MiB | **5.02 MiB** |
+| 首次显示候选框后的私有内存 | 72.88 MiB | **12.10 MiB** |
+| 高频输入、移动和选词时的私有内存 | 64.83–80.64 MiB | **12.21–19.10 MiB** |
+| 高频切换 Emoji 时的私有内存峰值 | 85.99 MiB | 74.54 MiB |
+| `suyan-server.exe` 文件大小 | 14.27 MB | **2.48 MB** |
+
+内存按服务进程的 Private Bytes 统计。高频切换 Emoji 会额外占用绘图缓冲，测试结束时私有内存为 36.34 MiB。文件大小仅计服务程序，安装包还包含词库、引擎和其他组件。
+
+#### 候选框刷新
+
+固定光标位置连续输入，每档测 3 轮，每轮 3 秒，取中位数。覆盖率表示请求的更新中实际绘制的比例。延迟从输入事件计到渲染埋点，未计入屏幕显示耗时。
+
+| 每秒请求更新次数 | 实际绘制 | 覆盖率 | 输入到渲染 P95 |
+| ---: | ---: | ---: | ---: |
+| 60 | 59.99 FPS | 100% | 0.63 ms |
+| 120 | 119.99 FPS | 100% | 0.61 ms |
+| 144 | 143.99 FPS | 100% | 0.62 ms |
+| 165 | 149.65 FPS | 90.71% | 6.09 ms |
+| 240 | 123.31 FPS | 51.39% | 4.28 ms |
+
+每秒请求 120 次更新时，光标随输入移动和同页切换高亮也都达到 119.99 FPS。固定位置测试在每秒 165 次请求起出现部分更新未单独绘制的情况。各场景的构建版本、测试方法和完整数据见[原生弹窗对照报告](docs/performance-audit/08-phase3-native-popup-verification.md)。
+
+#### 按键响应与整句输入
+
+- [服务通信压测](docs/performance-audit/07-phase1-2-verification.md)中，`probe --stress` 执行 100,008 次，响应时间 P95 从 826 µs 降至 **281 µs**，P99 从 1,032 µs 降至 **375 µs**。
+- [打包版整句回归](docs/dev-input-m0-m1-verification.md)中，120 句里有 **100 句**的首选与预期一致，引擎耗时 P95 为 **503–511 µs**。命中数仅对应这组固定语料。
+
+以上测试分别测量服务响应、引擎计算和界面绘制。更多环境信息与复测步骤见[性能审计目录](docs/performance-audit/README.md)。
+
+<details>
+<summary>历史数据 · GPUI 候选框 15 分钟长测、像素级高亮延迟与复测步骤（Windows · 120 Hz · Release）</summary>
+
+以下为迁移到原生弹窗前的测试记录。
 
 <p align="center">
   <a href="docs/performance-candidate-phase1.md"><img src="docs/plume-performance.svg" width="880" alt="轻羽输入法候选框性能实测：每秒更新 120 次，连续运行 15 分钟平均 119.97 FPS，覆盖率 99.97%，100,008 次按键响应 P95 为 0.598 ms，高亮可见延迟 P95 为 12.58 ms"></a>
@@ -107,9 +146,11 @@
 
 ---
 
+</details>
+
 ### 2. 输入引擎延迟对比（对比官方未修改 `librime 1.18.0`）
 
-测试环境：Windows x64（Intel Core i5-11400H @ 2.70 GHz）、隔离 `SUYAN_HOME`、每页 8 候选、关闭学习与模糊音，直接对最终打包产物 `build/verify.exe` + `build/rime.dll` 测量：
+测试环境：Windows x64（Intel Core i5-11400H @ 2.70 GHz）、隔离 `SUYAN_HOME`、每页 8 候选、关闭学习与模糊音，直接对该轮测试的打包产物 `build/verify.exe` + `build/rime.dll` 测量：
 
 | 测试集 | 指标 | 官方 `librime 1.18.0` 基线 | 当前打包版（含两份补丁） | 提速倍数 |
 | --- | --- | ---: | ---: | ---: |
@@ -166,7 +207,7 @@
 
 ### 2. 设置中心
 
-独立进程、基于 Rust + WebView2（[tao](https://github.com/tauri-apps/tao) / [wry](https://github.com/tauri-apps/wry)）构建的四分页双栏设置窗口（单文件约 `2.25 MB`，前端资源编译期静态嵌入），与常驻的 GPUI 候选框核心彻底隔离、零影响打字性能；支持定制无边框圆角标题栏、窗口缩放、高 DPI 与系统浅/深色自适应、流畅弹簧微动效，并在关闭窗口时自动回收全部关联 WebView2 子进程（零常驻后台、零残留内存）：
+独立进程、基于 Rust + WebView2（[tao](https://github.com/tauri-apps/tao) / [wry](https://github.com/tauri-apps/wry)）构建的四分页双栏设置窗口（单文件约 `2.25 MB`，前端资源编译期静态嵌入），与常驻的原生候选框分进程运行；支持定制无边框圆角标题栏、窗口缩放、高 DPI 与系统浅/深色自适应、流畅弹簧微动效，并在关闭窗口时自动回收全部关联 WebView2 子进程（零常驻后台、零残留内存）：
 
 <div align="center">
 
@@ -180,11 +221,26 @@
 
 | 页面 / 入口 | 具体功能 |
 | --- | --- |
-| **输入设置** | • **输入习惯**：按应用记住中英文、中文标点、**Emoji 快捷面板开关**、**记住常用 Emoji 与一键清空记录**、模糊音状态快捷入口<br>• **用词习惯**：本地词频学习开关（点 `?` 可直接查看、复制路径或打开 `rime_ice.userdb` 所在文件夹）、内嵌式**自定义短语表格编辑器**（带条数统计、实时与重复简码双向高亮校验，保存保留原注释）<br>• 底部提供「重新加载」和「恢复默认设置」（恢复默认会保留已导入词库和自定义短语） |
+| **输入设置** | • **输入习惯**：按应用记住中英文、应用语言规则、开发原文保护、中文标点、**Emoji 快捷面板开关**、**记住常用 Emoji 与一键清空记录**、模糊音状态快捷入口<br>• **用词习惯**：本地词频学习开关（点 `?` 可直接查看、复制路径或打开 `rime_ice.userdb` 所在文件夹）、内嵌式**自定义短语表格编辑器**（带条数统计、实时与重复简码双向高亮校验，保存保留原注释）<br>• 底部提供「重新加载」和「恢复默认设置」（恢复默认会保留已导入词库和自定义短语） |
 | **模糊音** | • 独立总开关：关闭后记住原有勾选，下次打开直接恢复<br>• **平翘舌**（`z↔zh c↔ch s↔sh`）、**前后鼻音**（`an↔ang en↔eng in↔ing`）、**鼻音和边音**（`n↔l`）分项开关与例词，准确读音始终排在前面 |
 | **候选外观** | • 每页 **5～9 个**候选、**14～22 px** 字号、**跟随系统 / 浅色 / 深色**三种配色<br>• 下方实时显示候选栏预览效果，调完立刻生效 |
 | **词库管理** | • 拖放或批量选择 UTF-8 `.txt` / `.tsv` 文件（单文件最大 16 MB）；纯词表自动生成拼音，多音字支持 `词条 + Tab + 拼音` 和 Rime 导出格式<br>• 按导入文件单独记录在用户目录 `imports/`，可看导入条数/跳过行数/日期、单独删除（不影响原文件和其他词库）<br>• 一键**导出学习记录**（Rime 格式）或**导出合并词库**（跨来源去重） |
 | **侧栏底部** | • 显示当前版本号并提供**「检查更新」**按钮 |
+
+#### 应用语言规则与开发原文保护
+
+**让编辑器默认用英文，聊天窗口默认用中文。** 在「输入设置 → 应用语言规则」里为程序选择「进入时英文」「进入时中文」「记住上次」或「跟随全局」。临时按 `Shift` 切到中文写注释，在同一应用内切换控件时，轻羽会保留这次选择。
+
+开启「开发原文保护」后，在中文模式下也能输入常见的开发内容。
+
+| 想输入的内容 | 可以这样试 |
+| --- | --- |
+| 技术词组 | 输入 `gitfenzhi`、`cargotest` 或 `mcpfuwuqi`，选取「Git分支」「cargo test」或「MCP服务器」 |
+| 地址和路径 | 输入 `https://example.com`、`127.0.0.1:8080/path` 或 `D:\src\app`，保留原文和半角符号 |
+| 变量名 | 识别 `user_id` 和 `userName` 等下划线、驼峰写法 |
+| 也可能是拼音的命令 | 输入 `git`、`npm`、`ls` 时可选原文或中文。组合期间按 `Enter` 只提交原文，不会顺带执行命令 |
+
+[开发混输验证记录](docs/dev-input-m0-m1-verification.md) 包含引擎回放和应用切换测试。VS Code、Windows Terminal 和浏览器等真实应用的安装后实测仍待完成。
 
 ### 3. 试打窗口与任务栏图标
 
@@ -273,7 +329,7 @@ rustup target add i686-pc-windows-msvc
 | [`crates/core/`](crates/core/src) | 共享 IPC 协议、分级超时预算、服务端进程校验、配置与导入词库存储（`dictionaries.rs`）、候选框压测客户端（`candidate-bench.rs`） |
 | [`crates/engine/`](crates/engine/src) | 输入会话状态机、C 适配层、自定义短语与导入词库整合、Emoji 索引与检索（`emoji.rs` / `emoji_aliases.rs`）、引擎基准工具（`verify.rs`） |
 | [`crates/settings/`](crates/settings/src) | 独立轻量设置中心 `suyan-settings`（`tao` / `wry` WebView2 桌面壳体、内嵌前后端 UI 与 IPC、词库管理、内嵌自定义短语表格编辑器、关窗 Job Object 子进程回收） |
-| [`apps/`](apps/src) | `suyan-server`（Broker + GPUI 候选/Emoji 弹窗 + `perf.rs` 采样）、`suyan-playground`（试打窗口） |
+| [`apps/`](apps/src) | `suyan-server`（Broker + Win32 / Direct2D / DirectWrite 候选与 Emoji 弹窗，保留 GPUI 回退选项 + `perf.rs` 采样）、`suyan-playground`（试打窗口） |
 | [`patches/librime-1.18.0/`](patches/librime-1.18.0) | 两份独立、可回退的 `librime 1.18.0` 性能补丁 |
 | [`resources/`](resources) | Rime 输入方案、开发词表、混输词表、羽毛图标 SVG/ICO 与第三方许可文件 |
 | [`scripts/`](scripts) | 依赖检查、`librime` 补丁构建、词库编译、整句对比、候选框压测（`stress-candidate.ps1`）、检查更新（`update.ps1`）、微软词表迁移与一键打包 |
@@ -283,7 +339,7 @@ rustup target add i686-pc-windows-msvc
 
 ## 相关文档、反馈与致谢
 
-- **文档与测试报告**：[使用指南](docs/guide.md) · [候选框第一阶段性能验证](docs/performance-candidate-phase1.md) · [引擎性能优化报告](docs/performance-optimization-0.1.6.md) · [基础功能验收记录](docs/input-verification-0.1.5.md) · [更新记录](CHANGELOG.md)
+- **文档与测试报告**：[使用指南](docs/guide.md) · [性能审计与压测汇总](docs/performance-audit/README.md) · [候选框第一阶段性能验证](docs/performance-candidate-phase1.md) · [引擎性能优化报告](docs/performance-optimization-0.1.6.md) · [基础功能验收记录](docs/input-verification-0.1.5.md) · [更新记录](CHANGELOG.md)
 - **问题反馈**：前往 [GitHub Issues](https://github.com/lss1314dks/Plume-IME/issues) 提交，尽量写明目标程序版本、按键顺序和预期结果；请勿附带私人内容，隐私说明见 [SECURITY.md](SECURITY.md)。
 - **开源致谢**：输入引擎基于 [librime 1.18.0](https://github.com/rime/librime)，主词库来自 [雾凇拼音 (rime-ice)](https://github.com/iDvel/rime-ice)，补充词条精选自 [万象拼音](https://github.com/amzxyz/rime-wanxiang) 与 [袖珍简化字拼音](https://github.com/rime/rime-pinyin-simp)，界面、系统接入与基础库使用 [GPUI](https://github.com/zed-industries/zed)、[wry](https://github.com/tauri-apps/wry)、[tao](https://github.com/tauri-apps/tao)、[windows-rs](https://github.com/microsoft/windows-rs)、[pinyin](https://crates.io/crates/pinyin) 与 [emojis](https://crates.io/crates/emojis)。完整署名与许可见 [NOTICE.md](NOTICE.md)。
 - **许可说明**：本仓库原创代码暂未指定开源许可证；引用的第三方组件与词库各自适用其原有许可。
