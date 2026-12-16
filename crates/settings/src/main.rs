@@ -363,6 +363,7 @@ fn handle_ipc_message(
             }
             settings.page = settings.page.clamp(5, 9);
             settings.font = settings.font.clamp(14, 22);
+            settings.app_rules = suyan_core::sanitize_app_rules(settings.app_rules);
             state.revision = state.revision.wrapping_add(1);
             let rev = state.revision;
             if let Err(e) = settings.save() {

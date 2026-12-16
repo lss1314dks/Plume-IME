@@ -19,14 +19,14 @@ impl Drop for Owned{fn drop(&mut self){unsafe{let _=CloseHandle(self.0);}}}
 pub fn timeout_ms(action:&Action)->u32{
     match action {
         Action::Reload|Action::ReloadSettings=>5000,
-        Action::Focus(_)=>500,
+        Action::Focus(_)|Action::FocusControl(_)=>500,
         _=>80,
     }
 }
 pub fn broker_timeout(action:&Action)->std::time::Duration{
     std::time::Duration::from_millis(match action {
         Action::Reload|Action::ReloadSettings=>5000,
-        Action::Focus(_)=>600,
+        Action::Focus(_)|Action::FocusControl(_)=>600,
         _=>100,
     })
 }

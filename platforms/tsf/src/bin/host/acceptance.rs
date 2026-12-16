@@ -255,6 +255,60 @@ pub(super) unsafe fn run(m: &ITfThreadMgr, keys: &ITfKeystrokeMgr, input: HWND) 
     stroke(keys, input, 16, 16)?;
     let back = icon(m, "中")?;
     ok &= english? && zh != en? && zh == back;
+
+    // M1 literal protection & punctuation / emoji / revert checks in RichEdit host
+    let type_text = |text: &str, end_vk: Option<u32>| -> Result<String> {
+        SetWindowTextW(input, w!(""))?;
+        pump(20);
+        for c in text.chars() {
+            let (vk, mod_key) = match c {
+                'a'..='z' => ((c as u8 - b'a' + 65) as u32, 0),
+                'A'..='Z' => ((c as u8) as u32, 16),
+                '0'..='9' => ((c as u8) as u32, 0),
+                ':' => (186, 16),
+                '/' => (191, 0),
+                '\\' => (220, 0),
+                '.' => (190, 0),
+                '?' => (191, 16),
+                '=' => (187, 0),
+                '&' => (55, 16),
+                '_' => (189, 16),
+                '-' => (189, 0),
+                _ => return Err(Error::new(E_FAIL, "Unsupported test char")),
+            };
+            stroke(keys, input, vk, mod_key)?;
+        }
+        if let Some(vk) = end_vk {
+            stroke(keys, input, vk, 0)?;
+        }
+        Ok(contents(input))
+    };
+
+    for (name, text, end_vk, expected) in [
+        ("m1 url", "https://example.com/v1?a=1&b=2", Some(13), "https://example.com/v1?a=1&b=2"),
+        ("m1 drive path", r"C:\Users\dev\app_1.rs", Some(13), r"C:\Users\dev\app_1.rs"),
+        ("m1 ip port", "127.0.0.1:8080", None, "127.0.0.1:8080"),
+        ("m1 ip port path", "127.0.0.1:8080/api/v1", Some(13), "127.0.0.1:8080/api/v1"),
+        ("m1 identifier period", "user_id.", None, "user_id。"),
+        ("m1 chinese period", "nihao.", None, "你好。"),
+        ("m1 double colon emoji bypass", "::", None, "："),
+    ] {
+        let got = type_text(text, end_vk)?;
+        let matches = got == expected;
+        println!("case {name} => {got:?}, matches={matches}");
+        ok &= matches;
+    }
+
+    // M1 backspace revert: https: -> Back -> Esc leaves empty field (zero stray commit)
+    SetWindowTextW(input, w!(""))?;
+    pump(20);
+    for (vk, mkey) in [(72, 0), (84, 0), (84, 0), (80, 0), (83, 0), (186, 16), (8, 0), (27, 0)] {
+        stroke(keys, input, vk, mkey)?;
+    }
+    let rev = contents(input);
+    println!("case m1 backspace revert => {rev:?}, matches={}", rev.is_empty());
+    ok &= rev.is_empty();
+
     println!("status and numeric input: {ok}");
     Ok(ok)
 }

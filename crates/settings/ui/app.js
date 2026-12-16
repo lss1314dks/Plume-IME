@@ -13,7 +13,23 @@ const DEFAULT_SETTINGS = {
   fuzzy_n_l: true,
   emoji_picker: true,
   emoji_history: true,
+  literal_protection: true,
+  app_rules: [],
 };
+
+const APP_RULE_MODES = [
+  { value: 'follow_global', label: '跟随全局' },
+  { value: 'remember_last', label: '记住上次' },
+  { value: 'force_chinese', label: '进入时中文' },
+  { value: 'force_english', label: '进入时英文' },
+];
+
+const APP_RULE_PRESETS = [
+  { label: 'VS Code · 英文', app: 'code.exe', mode: 'force_english' },
+  { label: '终端 · 英文', app: 'windowsterminal.exe', mode: 'force_english' },
+  { label: '微信 · 中文', app: 'wechat.exe', mode: 'force_chinese' },
+  { label: 'Chrome · 记住上次', app: 'chrome.exe', mode: 'remember_last' },
+];
 
 const TABS = [
   { title: '输入设置', subtitle: '按 Shift 键，在中文和英文之间切换。' },
@@ -46,6 +62,14 @@ const HELP = [
   {
     title: 'Emoji 快捷面板',
     body: '中文模式下输入冒号 : 弹出表情面板，支持英文短码（如 :smile）和拼音关键词（如 :xiao）检索；输入 :: 可直接打出冒号。',
+  },
+  {
+    title: '应用语言规则',
+    body: '按进程名（如 code.exe）或完整路径指定进入应用时的语言模式：跟随全局、记住上次、进入时中文、进入时英文。显式规则优先于全局设置；手动按 Shift 在当前焦点期间有效，应用内切换控件不会重复重置。',
+  },
+  {
+    title: '开发原文保护',
+    body: '中文模式下自动保护明确的 URL、Windows 盘符路径、IP 与端口，保留原文与半角符号且不自动执行命令；对 npm、git、变量名等歧义内容提供原文候选，同时保留中文选择、回车原文、数字标点与冒号表情入口。关闭即可恢复旧版行为。',
   },
 ];
 
@@ -473,9 +497,25 @@ function buildPageHtml(pageIndex) {
         <div class="row row-interactive has-sub" data-toggle="remember">
           <div class="row-main">
             <div class="row-title-line"><span class="row-title">按应用记住中英文</span>${helpBtnHtml(0, '按应用记住中英文')}</div>
-            <div class="row-sub">切回应用时，沿用上次的输入状态</div>
+            <div class="row-sub">未单独配置规则的应用，切回时沿用上次状态；关闭后跟随全局</div>
           </div>
           <div class="row-end">${switchHtml('sw-remember', cfg.remember, '按应用记住中英文')}</div>
+        </div>
+        <div class="row row-interactive has-sub" id="row-app-rules">
+          <div class="row-main">
+            <div class="row-title-line"><span class="row-title">应用语言规则</span>${helpBtnHtml(6, '应用语言规则')}</div>
+            <div class="row-sub">为编辑器、终端或聊天软件分别指定进入时的中英文状态</div>
+          </div>
+          <div class="row-end">
+            <span class="nav-value"><span id="home-app-rules-count">${Array.isArray(cfg.app_rules) && cfg.app_rules.length ? `${cfg.app_rules.length} 条` : '未配置'}</span>${SVG.chevronRight}</span>
+          </div>
+        </div>
+        <div class="row row-interactive has-sub" data-toggle="literal_protection">
+          <div class="row-main">
+            <div class="row-title-line"><span class="row-title">开发原文保护</span>${helpBtnHtml(7, '开发原文保护')}</div>
+            <div class="row-sub">中文模式下保护 URL、盘符路径、IP:端口，并为命令与变量名提供原文候选</div>
+          </div>
+          <div class="row-end">${switchHtml('sw-literal-protection', cfg.literal_protection, '开发原文保护')}</div>
         </div>
         <div class="row row-interactive has-sub" data-toggle="chinese_punctuation">
           <div class="row-main">
@@ -656,10 +696,16 @@ function syncActivePageInPlace() {
   const cfg = appState.settings;
   if (appState.activePage === 0) {
     setSwitchVisual('sw-remember', cfg.remember);
+    setSwitchVisual('sw-literal-protection', cfg.literal_protection);
     setSwitchVisual('sw-punct', cfg.chinese_punctuation);
     setSwitchVisual('sw-emoji-picker', cfg.emoji_picker);
     setSwitchVisual('sw-emoji-history', cfg.emoji_history);
     setSwitchVisual('sw-learning', cfg.learning);
+    const rulesEl = $('home-app-rules-count');
+    if (rulesEl) {
+      const n = Array.isArray(cfg.app_rules) ? cfg.app_rules.length : 0;
+      rulesEl.textContent = n ? `${n} 条` : '未配置';
+    }
     const fuzzyEl = $('home-fuzzy-summary');
     if (fuzzyEl) fuzzyEl.textContent = cfg.fuzzy ? `已开启 ${fuzzyEnabledCount(cfg)} 组` : '关闭';
     const phrEl = $('home-phrases-count');
@@ -944,12 +990,201 @@ function isPhrasesDirty() {
   return current !== m.initialItemsJson;
 }
 
+function normalizeAppKey(raw) {
+  return String(raw ?? '').trim().replaceAll('/', '\\').toLowerCase();
+}
+
+function validateAppRuleRows(items) {
+  const conflictSet = new Set();
+  const invalidAppSet = new Set();
+  const seen = new Map();
+  let firstError = '';
+  for (let i = 0; i < items.length; i++) {
+    const app = normalizeAppKey(items[i].app);
+    if (!app) {
+      invalidAppSet.add(i);
+      if (!firstError) firstError = `第 ${i + 1} 行：请填写进程名（如 code.exe）或程序路径。`;
+      continue;
+    }
+    if (/[\r\n\0]/.test(app)) {
+      invalidAppSet.add(i);
+      if (!firstError) firstError = `第 ${i + 1} 行：应用名称不能包含换行。`;
+      continue;
+    }
+    if (seen.has(app)) {
+      const firstIdx = seen.get(app);
+      conflictSet.add(firstIdx);
+      conflictSet.add(i);
+      if (!firstError) {
+        firstError = `第 ${firstIdx + 1} 行与第 ${i + 1} 行的应用「${app}」重复，请合并后再保存。`;
+      }
+    } else {
+      seen.set(app, i);
+    }
+  }
+  return { conflictSet, invalidAppSet, error: firstError };
+}
+
+function isAppRulesDirty() {
+  const m = appState.modal;
+  if (!m || m.kind !== 'app-rules') return false;
+  const current = JSON.stringify(
+    m.items
+      .map((x) => ({ app: normalizeAppKey(x.app), mode: x.mode }))
+      .filter((x) => x.app),
+  );
+  return current !== m.initialJson;
+}
+
+function openAppRulesModal() {
+  const source = Array.isArray(appState.settings.app_rules) ? appState.settings.app_rules : [];
+  const items = source.map((r) => ({
+    app: String(r.app || ''),
+    mode: APP_RULE_MODES.some((m) => m.value === r.mode) ? r.mode : 'remember_last',
+  }));
+  const initialJson = JSON.stringify(
+    items.map((x) => ({ app: normalizeAppKey(x.app), mode: x.mode })).filter((x) => x.app),
+  );
+  presentModal(
+    { kind: 'app-rules', items, initialJson, discardConfirm: false },
+    '',
+    'modal-phrases',
+  );
+  renderAppRulesModalBody();
+}
+
+function renderAppRulesModalBody() {
+  const m = appState.modal;
+  if (!m || m.kind !== 'app-rules') return;
+  const check = validateAppRuleRows(m.items);
+  const validCount = m.items.filter((x) => normalizeAppKey(x.app)).length;
+
+  const listHtml = m.items.length
+    ? `<div class="app-rules-table-head"><span class="phrase-col-num">序号</span><span>应用进程名或完整路径</span><span>进入规则</span><span></span></div>
+       <div class="phrases-scroll" id="app-rules-scroll">
+         ${m.items
+           .map((item, idx) => {
+             const isConflict = check.conflictSet.has(idx);
+             const badApp = isConflict || check.invalidAppSet.has(idx);
+             return `<div class="app-rule-row${isConflict ? ' is-conflict' : ''}" data-rule-idx="${idx}">
+               <span class="phrase-line-num">${idx + 1}</span>
+               <input class="field-input is-code${badApp ? ' is-invalid' : ''}" type="text" maxlength="260" spellcheck="false" autocomplete="off" placeholder="如 code.exe" value="${esc(item.app)}" data-rule-field="app" data-idx="${idx}">
+               <select class="field-select" aria-label="第 ${idx + 1} 行进入规则" data-rule-field="mode" data-idx="${idx}">
+                 ${APP_RULE_MODES.map(
+                   (opt) => `<option value="${opt.value}"${opt.value === item.mode ? ' selected' : ''}>${opt.label}</option>`,
+                 ).join('')}
+               </select>
+               <button class="phrase-del-btn" type="button" title="删除此规则" aria-label="删除第 ${idx + 1} 行规则" data-rule-delete="${idx}">${SVG.trash}</button>
+             </div>`;
+           })
+           .join('')}
+       </div>`
+    : `<div class="phrases-empty">
+         <div class="phrases-empty-title">还没有配置应用语言规则</div>
+         <div class="phrases-empty-sub">未配置的应用沿用“按应用记住中英文”设置。可点击下方快捷模板或新增规则。</div>
+       </div>`;
+
+  els.modalDialog.innerHTML = `
+    <h3 class="modal-title">应用语言规则</h3>
+    <p class="modal-body">显式规则优先于全局设置；完整路径优先于进程名。手动按 Shift 在当前焦点期间有效，应用内切控件不重置。</p>
+    <div class="app-rule-presets">
+      ${APP_RULE_PRESETS.map(
+        (p, idx) => `<button class="btn btn-soft btn-preset" type="button" data-rule-preset="${idx}">+ ${esc(p.label)}</button>`,
+      ).join('')}
+    </div>
+    <div class="phrases-toolbar">
+      <span class="phrases-count" id="app-rules-count-text">共 ${validCount} 条规则</span>
+      <button class="btn btn-soft" type="button" data-rule-action="add">+ 新增规则</button>
+    </div>
+    ${listHtml}
+    <div class="phrases-error-banner" id="app-rules-error-banner" ${check.error || m.discardConfirm ? '' : 'hidden'}>
+      ${
+        m.discardConfirm
+          ? '<span>有未保存的规则更改，是否放弃修改？</span> <button class="btn btn-link" type="button" data-rule-action="keep">继续编辑</button> <button class="btn btn-danger-text" type="button" data-modal-close>放弃更改</button>'
+          : esc(check.error)
+      }
+    </div>
+    <div class="modal-actions">
+      <span class="modal-actions-spacer"></span>
+      <button class="btn btn-soft" type="button" data-modal-close>取消</button>
+      <button class="btn btn-primary" type="button" data-rule-action="save">保存</button>
+    </div>`;
+}
+
+function updateAppRulesValidationLive() {
+  const m = appState.modal;
+  if (!m || m.kind !== 'app-rules') return;
+  m.discardConfirm = false;
+  const check = validateAppRuleRows(m.items);
+  const validCount = m.items.filter((x) => normalizeAppKey(x.app)).length;
+  const countEl = $('app-rules-count-text');
+  if (countEl) countEl.textContent = `共 ${validCount} 条规则`;
+  els.modalDialog.querySelectorAll('.app-rule-row').forEach((row) => {
+    const idx = Number(row.dataset.ruleIdx);
+    const isConflict = check.conflictSet.has(idx);
+    row.classList.toggle('is-conflict', isConflict);
+    const appInput = row.querySelector('[data-rule-field="app"]');
+    appInput?.classList.toggle('is-invalid', isConflict || check.invalidAppSet.has(idx));
+  });
+  const banner = $('app-rules-error-banner');
+  if (banner) {
+    banner.hidden = !check.error;
+    banner.textContent = check.error;
+  }
+}
+
+function appendAppRuleRow(app = '', mode = 'force_english') {
+  const m = appState.modal;
+  if (!m || m.kind !== 'app-rules') return;
+  const norm = normalizeAppKey(app);
+  if (norm) {
+    const existing = m.items.find((x) => normalizeAppKey(x.app) === norm);
+    if (existing) {
+      existing.mode = mode;
+      renderAppRulesModalBody();
+      return;
+    }
+  }
+  m.discardConfirm = false;
+  m.items.push({ app, mode });
+  renderAppRulesModalBody();
+  const scrollBox = $('app-rules-scroll');
+  if (scrollBox) scrollBox.scrollTop = scrollBox.scrollHeight;
+  if (!app) {
+    const lastIdx = m.items.length - 1;
+    els.modalDialog.querySelector(`[data-rule-field="app"][data-idx="${lastIdx}"]`)?.focus();
+  }
+}
+
+function submitAppRules() {
+  const m = appState.modal;
+  if (!m || m.kind !== 'app-rules') return;
+  const nonEmpty = m.items.filter((x) => x.app.trim());
+  const check = validateAppRuleRows(nonEmpty);
+  if (check.error) {
+    m.items = nonEmpty;
+    renderAppRulesModalBody();
+    return;
+  }
+  const normalized = nonEmpty.map((x) => ({ app: normalizeAppKey(x.app), mode: x.mode }));
+  closeModal();
+  commitSettings({ app_rules: normalized });
+  showToast('应用语言规则已保存', 'success');
+}
+
 function requestCloseModal(explicitCancel = false) {
   const m = appState.modal;
   if (!explicitCancel && m?.kind === 'phrases' && isPhrasesDirty()) {
     if (!m.discardConfirm) {
       m.discardConfirm = true;
       renderPhrasesModalBody();
+      return;
+    }
+  }
+  if (!explicitCancel && m?.kind === 'app-rules' && isAppRulesDirty()) {
+    if (!m.discardConfirm) {
+      m.discardConfirm = true;
+      renderAppRulesModalBody();
       return;
     }
   }
@@ -1192,6 +1427,11 @@ els.pageViewport.addEventListener('click', (e) => {
     return;
   }
 
+  if (e.target.closest('#row-app-rules')) {
+    openAppRulesModal();
+    return;
+  }
+
   if (e.target.closest('#row-phrases')) {
     openPhrasesModal();
     return;
@@ -1354,10 +1594,43 @@ els.modalDialog.addEventListener('click', (e) => {
     appState.modal.serverError = '';
     appState.modal.serverConflicts = [];
     renderPhrasesModalBody();
+    return;
+  }
+  const rulePreset = e.target.closest('[data-rule-preset]');
+  if (rulePreset && appState.modal?.kind === 'app-rules') {
+    const p = APP_RULE_PRESETS[Number(rulePreset.dataset.rulePreset)];
+    if (p) appendAppRuleRow(p.app, p.mode);
+    return;
+  }
+  const ruleAction = e.target.closest('[data-rule-action]');
+  if (ruleAction && appState.modal?.kind === 'app-rules') {
+    const act = ruleAction.dataset.ruleAction;
+    if (act === 'add') appendAppRuleRow('', 'force_english');
+    else if (act === 'save') submitAppRules();
+    else if (act === 'keep') {
+      appState.modal.discardConfirm = false;
+      renderAppRulesModalBody();
+    }
+    return;
+  }
+  const delRule = e.target.closest('[data-rule-delete]');
+  if (delRule && appState.modal?.kind === 'app-rules') {
+    const idx = Number(delRule.dataset.ruleDelete);
+    appState.modal.items.splice(idx, 1);
+    renderAppRulesModalBody();
   }
 });
 
 els.modalDialog.addEventListener('input', (e) => {
+  const ruleInput = e.target.closest('[data-rule-field="app"]');
+  if (ruleInput && appState.modal?.kind === 'app-rules') {
+    const idx = Number(ruleInput.dataset.idx);
+    if (appState.modal.items[idx]) {
+      appState.modal.items[idx].app = ruleInput.value;
+      updateAppRulesValidationLive();
+    }
+    return;
+  }
   const input = e.target.closest('[data-phrase-field]');
   if (!input || appState.modal?.kind !== 'phrases') return;
   const idx = Number(input.dataset.idx);
@@ -1365,6 +1638,17 @@ els.modalDialog.addEventListener('input', (e) => {
   if (appState.modal.items[idx]) {
     appState.modal.items[idx][field] = input.value;
     updatePhrasesValidationLive();
+  }
+});
+
+els.modalDialog.addEventListener('change', (e) => {
+  const ruleSelect = e.target.closest('[data-rule-field="mode"]');
+  if (ruleSelect && appState.modal?.kind === 'app-rules') {
+    const idx = Number(ruleSelect.dataset.idx);
+    if (appState.modal.items[idx]) {
+      appState.modal.items[idx].mode = ruleSelect.value;
+      appState.modal.discardConfirm = false;
+    }
   }
 });
 

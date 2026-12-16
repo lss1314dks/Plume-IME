@@ -1,0 +1,54 @@
+# id	split	category	remember	rules	initial_modes	steps	notes
+# rules: comma-separated app=mode (follow_global|remember_last|force_chinese|force_english)
+# initial_modes: comma-separated app=zh|en
+# steps: semicolon-separated actions -> focus(app,pid)=zh|en, focus_control(app,pid)=zh|en, blur(pid), shift(pid)=zh|en, type(pid,text), commit(pid)=zh|en, esc(pid)=zh|en, reload(remember,rules), restart
+SW001	dev	force_en	true	code.exe=force_english	-	focus(c:\apps\code.exe,100)=en	进入VSCode强制英文
+SW002	dev	force_zh	true	wechat.exe=force_chinese	-	focus(c:\apps\wechat.exe,101)=zh	进入微信强制中文
+SW003	dev	force_en_terminal	true	windowsterminal.exe=force_english	-	focus(c:\apps\windowsterminal.exe,102)=en	进入终端强制英文
+SW004	dev	roundtrip	true	code.exe=force_english,wechat.exe=force_chinese	-	focus(c:\apps\code.exe,100)=en;blur(100);focus(c:\apps\wechat.exe,101)=zh;blur(101);focus(c:\apps\code.exe,100)=en	应用往返恢复各自规则
+SW005	dev	manual_shift_focus	true	code.exe=force_english	-	focus(c:\apps\code.exe,100)=en;shift(100)=zh;focus_control(c:\apps\code.exe,100)=zh	强制英文应用内手动Shift且切控件不重置
+SW006	dev	manual_shift_return	true	code.exe=force_english,chrome.exe=remember_last	-	focus(c:\apps\code.exe,100)=en;shift(100)=zh;blur(100);focus(c:\apps\chrome.exe,103)=zh;blur(103);focus(c:\apps\code.exe,100)=en	切走再回强制英文应用恢复英文
+SW007	dev	manual_shift_zh_control	true	wechat.exe=force_chinese	-	focus(c:\apps\wechat.exe,101)=zh;shift(101)=en;focus_control(c:\apps\wechat.exe,101)=en	强制中文应用内手动Shift且切控件不重置
+SW008	dev	manual_shift_zh_return	true	wechat.exe=force_chinese,code.exe=force_english	-	focus(c:\apps\wechat.exe,101)=zh;shift(101)=en;blur(101);focus(c:\apps\code.exe,100)=en;blur(100);focus(c:\apps\wechat.exe,101)=zh	切走再回强制中文应用恢复中文
+SW009	dev	remember_last_explicit	false	chrome.exe=remember_last	-	focus(c:\apps\chrome.exe,103)=zh;shift(103)=en;blur(103);focus(c:\apps\notepad.exe,104)=en;shift(104)=zh;blur(104);focus(c:\apps\chrome.exe,103)=en	全局关闭记忆但显式记住上次优先生效
+SW010	dev	follow_global_from_zh	true	notepad.exe=follow_global	-	focus(c:\apps\notepad.exe,104)=zh;shift(104)=en;blur(104);focus(c:\apps\edge.exe,105)=zh;blur(105);focus(c:\apps\notepad.exe,104)=en	显式跟随全局继承最近手动状态
+SW011	dev	follow_global_sync	true	notepad.exe=follow_global,chrome.exe=follow_global	-	focus(c:\apps\notepad.exe,104)=zh;shift(104)=en;blur(104);focus(c:\apps\chrome.exe,103)=en;shift(103)=zh;blur(103);focus(c:\apps\notepad.exe,104)=zh	双跟随全局应用同步全局中英文
+SW012	dev	force_no_pollute_global	true	code.exe=force_english,notepad.exe=follow_global	-	focus(c:\apps\notepad.exe,104)=zh;blur(104);focus(c:\apps\code.exe,100)=en;blur(100);focus(c:\apps\notepad.exe,104)=zh	强制英文进入不污染全局中文状态
+SW013	dev	unconfigured_remember_on	true	code.exe=force_english	-	focus(c:\apps\notepad.exe,104)=zh;shift(104)=en;blur(104);focus(c:\apps\code.exe,100)=en;blur(100);focus(c:\apps\notepad.exe,104)=en	未配置应用沿用旧设置(remember=true)
+SW014	dev	unconfigured_remember_off	false	code.exe=force_english	-	focus(c:\apps\notepad.exe,104)=zh;shift(104)=en;blur(104);focus(c:\apps\edge.exe,105)=en	未配置应用沿用旧设置(remember=false跟随全局)
+SW015	dev	legacy_modes_upgrade	true	-	c:\apps\notepad.exe=en	focus(c:\apps\notepad.exe,104)=en	升级旧配置继承modes.json记忆
+SW016	dev	explicit_overrides_legacy	true	notepad.exe=force_chinese	c:\apps\notepad.exe=en	focus(c:\apps\notepad.exe,104)=zh	显式规则优先于历史modes.json
+SW017	dev	delete_rule_fallback_remember	true	code.exe=force_english	c:\apps\code.exe=zh	focus(c:\apps\code.exe,100)=en;blur(100);reload(true,-);focus(c:\apps\code.exe,100)=zh	删除规则后回退至旧记住上次设置
+SW018	dev	delete_rule_fallback_global	false	code.exe=force_english	-	focus(c:\apps\code.exe,100)=en;blur(100);reload(false,-);focus(c:\apps\code.exe,100)=zh	删除规则且remember=false回退至全局
+SW019	dev	restart_persists_rules	true	code.exe=force_english,wechat.exe=force_chinese	-	focus(c:\apps\code.exe,100)=en;blur(100);restart;focus(c:\apps\code.exe,200)=en;blur(200);focus(c:\apps\wechat.exe,201)=zh	重启后显式规则持久生效
+SW020	dev	restart_persists_remember	true	chrome.exe=remember_last	-	focus(c:\apps\chrome.exe,103)=zh;shift(103)=en;blur(103);restart;focus(c:\apps\chrome.exe,203)=en	重启后记住上次状态持久生效
+SW021	dev	full_path_precedence	true	code.exe=force_english,c:\work\code.exe=force_chinese	-	focus(c:\work\code.exe,100)=zh;blur(100);focus(c:\other\code.exe,106)=en	完整路径规则优先于进程名规则
+SW022	dev	case_insensitive_match	true	Code.EXE=force_english	-	focus(C:\Apps\CODE.EXE,100)=en	应用名大小写不敏感匹配
+SW023	dev	defer_reload_during_comp	true	-	-	focus(c:\apps\code.exe,100)=zh;type(100,nihao);reload(true,code.exe=force_english);commit(100)=en	组合中修改规则在提交后生效
+SW024	dev	defer_reload_cancel_comp	true	-	-	focus(c:\apps\code.exe,100)=zh;type(100,nihao);reload(true,code.exe=force_english);esc(100)=en	组合中修改规则在取消后生效
+SW025	dev	uncommitted_window_switch	true	code.exe=force_english,wechat.exe=force_chinese	-	focus(c:\apps\wechat.exe,101)=zh;type(101,nihao);blur(101);focus(c:\apps\code.exe,100)=en;blur(100);focus(c:\apps\wechat.exe,101)=zh	未提交拼音切窗干净切换无残留
+SW026	dev	multi_control_chain	true	windowsterminal.exe=force_english	-	focus(c:\apps\windowsterminal.exe,102)=en;shift(102)=zh;focus_control(c:\apps\windowsterminal.exe,102)=zh;focus_control(c:\apps\windowsterminal.exe,102)=zh	同一应用连续切多个控件保留手动状态
+SW027	dev	control_switch_in_remember	true	chrome.exe=remember_last	-	focus(c:\apps\chrome.exe,103)=zh;shift(103)=en;focus_control(c:\apps\chrome.exe,103)=en;shift(103)=zh;focus_control(c:\apps\chrome.exe,103)=zh	记住上次应用内切控件与手动切换一致
+SW028	dev	remember_off_keeps_explicit	true	chrome.exe=remember_last	-	focus(c:\apps\chrome.exe,103)=zh;shift(103)=en;blur(103);reload(false,chrome.exe=remember_last);focus(c:\apps\chrome.exe,103)=en	关闭全局记忆但保留显式记住上次的已存状态
+SW029	dev	same_app_two_pids	true	code.exe=force_english	-	focus(c:\apps\code.exe,100)=en;shift(100)=zh;blur(100);focus(c:\apps\code.exe,109)=en	不同进程实例切入重新应用规则
+SW030	dev	name_without_exe	true	code=force_english	-	focus(c:\apps\code.exe,100)=en	省略.exe后缀宽容匹配
+SW031	dev	follow_global_after_manual_in_force	true	code.exe=force_english,notepad.exe=follow_global	-	focus(c:\apps\code.exe,100)=en;shift(100)=zh;blur(100);focus(c:\apps\notepad.exe,104)=zh	强制应用内手动Shift同步全局并传递给跟随全局应用
+SW032	dev	remember_two_apps_independent	true	-	-	focus(c:\apps\a.exe,110)=zh;shift(110)=en;blur(110);focus(c:\apps\b.exe,111)=zh;blur(111);focus(c:\apps\a.exe,110)=en;blur(110);focus(c:\apps\b.exe,111)=zh	双未配置应用独立记住上次状态
+SW033	dev	switch_rule_en_to_zh	true	code.exe=force_english	-	focus(c:\apps\code.exe,100)=en;reload(true,code.exe=force_chinese);blur(100);focus(c:\apps\code.exe,100)=zh	规则从强制英文改为强制中文
+SW034	dev	switch_rule_zh_to_en	true	wechat.exe=force_chinese	-	focus(c:\apps\wechat.exe,101)=zh;reload(true,wechat.exe=force_english);blur(101);focus(c:\apps\wechat.exe,101)=en	规则从强制中文改为强制英文
+SW035	dev	blur_without_other_app	true	code.exe=force_english	-	focus(c:\apps\code.exe,100)=en;shift(100)=zh;blur(100);focus(c:\apps\code.exe,100)=en	窗口失焦再回焦重新应用进入规则
+SW036	holdout	roundtrip_four_apps	true	code.exe=force_english,windowsterminal.exe=force_english,wechat.exe=force_chinese,chrome.exe=remember_last	-	focus(c:\apps\code.exe,200)=en;blur(200);focus(c:\apps\wechat.exe,201)=zh;blur(201);focus(c:\apps\chrome.exe,202)=zh;shift(202)=en;blur(202);focus(c:\apps\windowsterminal.exe,203)=en;blur(203);focus(c:\apps\chrome.exe,202)=en;blur(202);focus(c:\apps\wechat.exe,201)=zh	留出集-四应用完整往返
+SW037	holdout	restart_four_apps	true	code.exe=force_english,wechat.exe=force_chinese,chrome.exe=remember_last	-	focus(c:\apps\chrome.exe,202)=zh;shift(202)=en;blur(202);restart;focus(c:\apps\chrome.exe,302)=en;blur(302);focus(c:\apps\code.exe,300)=en;blur(300);focus(c:\apps\wechat.exe,301)=zh	留出集-多应用重启恢复
+SW038	holdout	delete_rule_live	true	windowsterminal.exe=force_english	-	focus(c:\apps\windowsterminal.exe,203)=en;blur(203);reload(true,-);focus(c:\apps\windowsterminal.exe,203)=zh	留出集-删除规则后回归默认中文
+SW039	holdout	defer_reload_zh_to_en	true	wechat.exe=force_chinese	-	focus(c:\apps\wechat.exe,201)=zh;type(201,ceshi);reload(true,wechat.exe=force_english);commit(201)=en	留出集-组合中切规则提交后切英文
+SW040	holdout	defer_reload_cancel_to_zh	true	code.exe=force_english	-	focus(c:\apps\code.exe,200)=en;shift(200)=zh;type(200,daima);reload(true,code.exe=force_english);esc(200)=en	留出集-强制英文应用内手动中文组合取消后切回英文
+SW041	holdout	uncommitted_switch_and_back	true	chrome.exe=remember_last,code.exe=force_english	-	focus(c:\apps\chrome.exe,202)=zh;type(202,zhongwen);blur(202);focus(c:\apps\code.exe,200)=en;blur(200);focus(c:\apps\chrome.exe,202)=zh	留出集-未提交组合切窗往返
+SW042	holdout	control_switch_in_follow_global	true	notepad.exe=follow_global	-	focus(c:\apps\notepad.exe,204)=zh;shift(204)=en;focus_control(c:\apps\notepad.exe,204)=en	留出集-跟随全局应用内切控件保持状态
+SW043	holdout	legacy_remember_false_upgrade	false	-	c:\apps\chrome.exe=en	focus(c:\apps\chrome.exe,202)=zh	留出集-旧配置remember=false不读取历史英文
+SW044	holdout	explicit_follow_overrides_remember	true	notepad.exe=follow_global	c:\apps\notepad.exe=en	focus(c:\apps\notepad.exe,204)=zh	留出集-显式跟随全局覆盖历史modes.json
+SW045	holdout	manual_shift_twice_control	true	code.exe=force_english	-	focus(c:\apps\code.exe,200)=en;shift(200)=zh;focus_control(c:\apps\code.exe,200)=zh;shift(200)=en;focus_control(c:\apps\code.exe,200)=en	留出集-同应用内多次手动切换与切控件
+SW046	holdout	path_with_forward_slash	true	d:/tools/code.exe=force_chinese,code.exe=force_english	-	focus(d:\tools\code.exe,205)=zh	留出集-斜杠规范化路径匹配
+SW047	holdout	restart_preserves_unconfigured	true	-	-	focus(c:\apps\obsidian.exe,206)=zh;shift(206)=en;blur(206);restart;focus(c:\apps\obsidian.exe,306)=en	留出集-重启保留未配置应用的记忆
+SW048	holdout	ai_chat_web_vs_editor	true	code.exe=force_english,chrome.exe=force_chinese	-	focus(c:\apps\chrome.exe,202)=zh;blur(202);focus(c:\apps\code.exe,200)=en;blur(200);focus(c:\apps\chrome.exe,202)=zh	留出集-AI网页对话框与编辑器往返
+SW049	holdout	manual_override_survives_three_controls	true	windowsterminal.exe=force_english	-	focus(c:\apps\windowsterminal.exe,203)=en;shift(203)=zh;focus_control(c:\apps\windowsterminal.exe,203)=zh;focus_control(c:\apps\windowsterminal.exe,203)=zh;focus_control(c:\apps\windowsterminal.exe,203)=zh	留出集-终端多标签/窗格切换保留手动状态
+SW050	holdout	reload_to_follow_global	true	code.exe=force_english	-	focus(c:\apps\code.exe,200)=en;blur(200);reload(true,code.exe=follow_global);focus(c:\apps\code.exe,200)=zh	留出集-规则切换为跟随全局立即生效

@@ -1414,6 +1414,75 @@ input:focus-visible {
   line-height: 1.65;
 }
 
+/* App Rules Table Editor */
+.app-rule-presets {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.btn-preset {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.app-rules-table-head {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: 36px 1fr 134px 34px;
+  gap: 8px;
+  padding: 0 6px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.app-rules-table-head .phrase-col-num {
+  text-align: center;
+  white-space: nowrap;
+}
+
+.app-rule-row {
+  display: grid;
+  grid-template-columns: 36px 1fr 134px 34px;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 9px;
+  transition: background-color 140ms ease;
+}
+
+.app-rule-row.is-conflict {
+  background: var(--danger-soft);
+}
+
+.app-rule-row.is-conflict .phrase-line-num {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.field-select {
+  width: 100%;
+  height: 34px;
+  padding: 0 8px;
+  border-radius: 8px;
+  background: var(--bg-card-subtle);
+  border: 1px solid var(--border-subtle);
+  font-size: 13px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.field-select:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--bg-card);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
 /* Reduced Motion */
 @media (prefers-reduced-motion: reduce) {
   *,

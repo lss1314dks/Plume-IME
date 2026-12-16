@@ -167,6 +167,7 @@ mod tests {
             r#"{"type":"window","cmd":"toggleMaximize"}"#,
             r#"{"type":"window","cmd":"close"}"#,
             r#"{"type":"saveSettings","settings":{"remember":true,"chinese_punctuation":true,"fuzzy":false,"learning":true,"page":5,"font":16,"theme":"Dark","fuzzy_retroflex":true,"fuzzy_nasals":true,"fuzzy_n_l":true,"emoji_picker":true,"emoji_history":true}}"#,
+            r#"{"type":"saveSettings","settings":{"remember":true,"chinese_punctuation":true,"fuzzy":false,"learning":true,"page":5,"font":16,"theme":"Dark","fuzzy_retroflex":true,"fuzzy_nasals":true,"fuzzy_n_l":true,"emoji_picker":true,"emoji_history":true,"literal_protection":false,"app_rules":[{"app":"code.exe","mode":"force_english"},{"app":"wechat.exe","mode":"force_chinese"},{"app":"chrome.exe","mode":"remember_last"},{"app":"notepad.exe","mode":"follow_global"}]}}"#,
             r#"{"type":"resetSettings"}"#,
             r#"{"type":"reloadEngine"}"#,
             r#"{"type":"clearEmojiHistory"}"#,

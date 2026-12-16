@@ -2,7 +2,12 @@ use super::*;
 #[implement(ITfEditSession)]
 pub(super) struct Finish(pub ITfComposition);
 impl ITfEditSession_Impl for Finish_Impl{
-    fn DoEditSession(&self,ec:u32)->Result<()>{unsafe{self.0.EndComposition(ec)}}
+    fn DoEditSession(&self,ec:u32)->Result<()>{
+        unsafe{
+            if let Ok(range)=self.0.GetRange(){let _=range.SetText(ec,0,&[]);}
+            self.0.EndComposition(ec)
+        }
+    }
 }
 #[implement(ITfCompositionSink)]
 struct End(Weak<State>);
@@ -58,6 +63,24 @@ unsafe fn preceded_by_digit(ctx: &ITfContext, ec: u32) -> Result<bool> {
     Ok(read == 1 && (48..=57).contains(&text[0]))
 }
 
+// Check only whether the immediately preceding <=24 UTF-16 units end with an IPv4 or IPv4:port.
+// No surrounding text leaves this host.
+unsafe fn preceded_by_ip(ctx: &ITfContext, ec: u32) -> Result<bool> {
+    let mut sel = TF_SELECTION::default();
+    let mut fetched = 0;
+    ctx.GetSelection(ec, TF_DEFAULT_SELECTION, std::slice::from_mut(&mut sel), &mut fetched)?;
+    let range = ManuallyDrop::into_inner(sel.range).ok_or(Error::from(E_FAIL))?;
+    range.Collapse(ec, TF_ANCHOR_START)?;
+    let mut moved = 0;
+    range.ShiftStart(ec, -24, &mut moved, std::ptr::null())?;
+    if moved == 0 { return Ok(false); }
+    let mut buf = [0u16; 24];
+    let mut read = 0;
+    range.GetText(ec, 0, &mut buf, &mut read)?;
+    let text = String::from_utf16_lossy(&buf[..read as usize]);
+    Ok(ends_with_ipv4_or_port(&text))
+}
+
 #[implement(ITfEditSession)]
 pub(super) struct Edit{pub state:Rc<State>,pub ctx:ITfContext,pub generation:u64,pub key:Option<Key>}
 impl ITfEditSession_Impl for Edit_Impl{
@@ -72,6 +95,11 @@ impl ITfEditSession_Impl for Edit_Impl{
                     let fallback = s.last_digit.replace(false);
                     if preceded_by_digit(&self.ctx, ec).unwrap_or(fallback) {
                         Key::Numpad(c)
+                    } else { k }
+                }
+                Key::Char('/') if s.current.borrow().preedit.is_empty() => {
+                    if preceded_by_ip(&self.ctx, ec).unwrap_or(false) {
+                        Key::LiteralSlash
                     } else { k }
                 }
                 _ => k,
