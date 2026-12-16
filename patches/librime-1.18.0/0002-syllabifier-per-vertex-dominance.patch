@@ -1,25 +1,49 @@
+diff --git a/src/rime/algo/syllabifier.cc b/src/rime/algo/syllabifier.cc
+index a133f7c..5e87ba2 100644
 --- a/src/rime/algo/syllabifier.cc
 +++ b/src/rime/algo/syllabifier.cc
-@@ -187,6 +187,18 @@
+@@ -177,6 +177,13 @@ int Syllabifier::BuildSyllableGraph(const string& input,
+   // fuzzy spellings are immune to invalidation by normal spellings
+   SpellingType last_type =
+       (std::max)(graph->vertices[farthest], kFuzzySpelling);
++  // Apply per-vertex dominance pruning for long inputs (>8 chars), or 6..8-char
++  // inputs whose prefix [0..farthest-1] is already covered by normal/fuzzy
++  // spellings and only the trailing consonant is incomplete (e.g. "bashengc").
++  bool per_vertex = (farthest > 8) ||
++                    (farthest >= 6 &&
++                     graph->vertices.find(farthest - 1) != graph->vertices.end() &&
++                     graph->vertices[farthest - 1] <= kFuzzySpelling);
+   for (int i = farthest - 1; i >= 0; --i) {
+     if (graph->vertices.find(i) == graph->vertices.end())
+       continue;
+@@ -187,6 +194,26 @@ int Syllabifier::BuildSyllableGraph(const string& input,
          graph->edges[i].erase(j++);
          continue;
        }
-+      // For long inputs (>8 chars), apply per-vertex dominance pruning so a
-+      // single incomplete tail consonant does not unlock kAbbreviation across
-+      // the entire already-covered normal-spelling prefix. Keep short inputs
-+      // (<=8 chars, e.g. "gaq" -> 更安全) on original global last_type behavior.
 +      SpellingType edge_limit =
-+          (farthest > 8)
++          per_vertex
 +              ? (std::max)(graph->vertices[j->first], kFuzzySpelling)
 +              : last_type;
-+      if (farthest > 8 && graph->vertices[i] > edge_limit) {
++      if (per_vertex && graph->vertices[i] > edge_limit) {
 +        graph->edges[i].erase(j++);
 +        continue;
++      }
++      // On long/normal-prefix inputs, if this exact span (i -> end) already has
++      // a normal or fuzzy syllable, prune dominated kAbbreviation syllables on
++      // the same span (cuts English-prefix & typo fan-out without affecting short jianpin).
++      if (per_vertex && edge_limit > kFuzzySpelling) {
++        for (const auto& entry : j->second) {
++          if (!entry.second.is_correction &&
++              entry.second.type <= kFuzzySpelling) {
++            edge_limit = kFuzzySpelling;
++            break;
++          }
++        }
 +      }
        // remove disqualified syllables (eg. matching abbreviated spellings)
        // when there is a path of more favored type
        SpellingType edge_type = kInvalidSpelling;
-@@ -195,7 +207,7 @@
+@@ -195,7 +222,7 @@ int Syllabifier::BuildSyllableGraph(const string& input,
            ++k;
            continue;  // Don't care correction edges
          }

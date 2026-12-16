@@ -1,0 +1,166 @@
+diff --git a/src/rime/dict/user_dictionary.cc b/src/rime/dict/user_dictionary.cc
+index 3702ee4..4426933 100644
+--- a/src/rime/dict/user_dictionary.cc
++++ b/src/rime/dict/user_dictionary.cc
+@@ -513,8 +513,8 @@ void UserDictionary::CacheLookup(const SyllableGraph& syll_graph,
+       };
+ 
+       // collect exact-matching entries (code == prefix)
+-      hash_set<std::string_view> seen;
+       if (!pending_.empty()) {
++        hash_set<std::string_view> seen;
+         // pending_ holds uncommitted writes; check each entry for overrides
+         while (it != cache_.end() && it->code == prefix) {
+           bool overridden = false;
+@@ -536,6 +536,16 @@ void UserDictionary::CacheLookup(const SyllableGraph& syll_graph,
+           }
+           ++it;
+         }
++        // add new entries from pending_ that aren't in cache
++        for (const auto& kv : pending_) {
++          const auto& p = kv.second;
++          if (p.code == prefix &&
++              (p.type == PendingUpdate::kAdd ||
++               p.type == PendingUpdate::kUpdate) &&
++              seen.find(p.text) == seen.end()) {
++            recruit({p.code, p.text, p.dee, p.commits, p.tick});
++          }
++        }
+       } else {
+         // fast path: no uncommitted writes; cache_ is authoritative
+         while (it != cache_.end() && it->code == prefix) {
+@@ -543,20 +553,10 @@ void UserDictionary::CacheLookup(const SyllableGraph& syll_graph,
+           ++it;
+         }
+       }
+-      // add new entries from pending_ that aren't in cache
+-      for (const auto& kv : pending_) {
+-        const auto& p = kv.second;
+-        if (p.code == prefix &&
+-            (p.type == PendingUpdate::kAdd ||
+-             p.type == PendingUpdate::kUpdate) &&
+-            seen.find(p.text) == seen.end()) {
+-          recruit({p.code, p.text, p.dee, p.commits, p.tick});
+-        }
+-      }
+ 
+       // recurse if longer codes exist (match or pending)
+       bool has_longer = (it != cache_.end() && starts_with(it->code, prefix));
+-      if (!has_longer) {
++      if (!has_longer && !pending_.empty()) {
+         for (const auto& kv : pending_) {
+           const auto& p = kv.second;
+           if (p.code != prefix && starts_with(p.code, prefix)) {
+@@ -600,8 +600,8 @@ void UserDictionary::CacheLookup(const SyllableGraph& syll_graph,
+               [](const CacheEntry& e, const string& p) { return e.code < p; });
+           while (pred != cache_.end() && pred->code == prefix)
+             ++pred;
+-          hash_set<std::string_view> seen_pred;
+           if (!pending_.empty()) {
++            hash_set<std::string_view> seen_pred;
+             // pending_ holds uncommitted writes; check each entry for overrides
+             while (pred != cache_.end() && starts_with(pred->code, prefix)) {
+               bool overridden = false;
+@@ -623,6 +623,15 @@ void UserDictionary::CacheLookup(const SyllableGraph& syll_graph,
+               }
+               ++pred;
+             }
++            // predictive entries from pending_ not yet in cache
++            for (const auto& kv : pending_) {
++              const auto& p = kv.second;
++              if (p.code != prefix && starts_with(p.code, prefix) &&
++                  seen_pred.find(p.text) == seen_pred.end() &&
++                  p.type != PendingUpdate::kDelete) {
++                recruit_pred({p.code, p.text, p.dee, p.commits, p.tick});
++              }
++            }
+           } else {
+             // fast path: no uncommitted writes; cache_ is authoritative
+             while (pred != cache_.end() && starts_with(pred->code, prefix)) {
+@@ -630,15 +639,6 @@ void UserDictionary::CacheLookup(const SyllableGraph& syll_graph,
+               ++pred;
+             }
+           }
+-          // predictive entries from pending_ not yet in cache
+-          for (const auto& kv : pending_) {
+-            const auto& p = kv.second;
+-            if (p.code != prefix && starts_with(p.code, prefix) &&
+-                seen_pred.find(p.text) == seen_pred.end() &&
+-                p.type != PendingUpdate::kDelete) {
+-              recruit_pred({p.code, p.text, p.dee, p.commits, p.tick});
+-            }
+-          }
+         }
+       }
+ 
+@@ -667,19 +667,28 @@ an<UserDictEntryCollector> UserDictionary::Lookup(
+   if (!table_ || !prism_ || !loaded() ||
+       start_pos >= syll_graph.interpreted_length)
+     return nullptr;
++#if RIME_USER_DICT_CACHE_ENABLED
++  // Avoid redundant LevelDB MetaFetch("/tick") on every syllable-graph vertex
++  // once the shared in-process CacheState is already built and synchronized.
++  if (!cache_built_ || cache_built_tick_ != tick_) {
++    FetchTickCount();
++    if (!cache_built_ || cache_built_tick_ != tick_) {
++      BuildCache();
++    }
++  }
++  if (cache_built_ && cache_.empty() && pending_.empty())
++    return nullptr;
++#else
++  FetchTickCount();
++#endif
+   DfsState state;
+   state.depth_limit = depth_limit;
+   state.predict_word_from_depth = predict_word_from_depth;
+-  FetchTickCount();
+   state.present_tick = tick_ + 1;
+   state.credibility.push_back(initial_credibility);
+   state.quality_len.push_back(0.0);
+   string prefix;
+ #if RIME_USER_DICT_CACHE_ENABLED
+-  // Refresh when another UserDictionary instance changed the shared DB.
+-  if (!cache_built_ || cache_built_tick_ != tick_) {
+-    BuildCache();
+-  }
+   if (cache_built_) {
+     CacheLookup(syll_graph, start_pos, prefix, &state);
+   } else {
+@@ -876,7 +885,7 @@ bool UserDictionary::UpdateEntry(const DictEntry& entry,
+   }
+   // periodically rebuild cache if pending_ grows too large
+   auto transactional = As<Transactional>(db_);
+-  if (pending_.size() > 1000 &&
++  if (pending_.size() > 32 &&
+       (!transactional || !transactional->in_transaction()))
+     BuildCache();
+   else if (cache_built_)
+@@ -954,6 +963,10 @@ bool UserDictionary::CommitPendingTransaction() {
+       pending_.clear();
+       cache_built_ = false;
+       FetchTickCount();
++#if RIME_USER_DICT_CACHE_ENABLED
++    } else if (committed && !pending_.empty() && cache_.size() <= 4096) {
++      BuildCache();
++#endif
+     }
+     return committed;
+   }
+@@ -965,10 +978,12 @@ bool UserDictionary::TranslateCodeToString(const Code& code, string* result) {
+     return false;
+   result->clear();
+   for (const SyllableId& syllable_id : code) {
+-    string spelling = rev_syllabary_.count(syllable_id)
+-                          ? rev_syllabary_[syllable_id]
+-                          : (rev_syllabary_[syllable_id] =
+-                                 table_->GetSyllableById(syllable_id));
++    auto it = rev_syllabary_.find(syllable_id);
++    if (it == rev_syllabary_.end()) {
++      it = rev_syllabary_.emplace(syllable_id,
++                                  table_->GetSyllableById(syllable_id)).first;
++    }
++    const string& spelling = it->second;
+     if (spelling.empty()) {
+       LOG(ERROR) << "Error translating syllable_id '" << syllable_id << "'.";
+       result->clear();

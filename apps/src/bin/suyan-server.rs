@@ -24,7 +24,8 @@ struct Popup {
     a: suyan_core::Anchor,
     layout: CandidateLayout,
     visible: bool,
-    placed: Option<(suyan_core::Anchor, native::WorkArea, i32, i32)>,
+    placed_area: Option<native::WorkArea>,
+    placed_rect: Option<native::PlacedRect>,
 }
 impl Render for Popup {
     fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -131,7 +132,8 @@ fn main() {
                     a: suyan_core::Anchor::default(),
                     layout: CandidateLayout::default(),
                     visible: false,
-                    placed: None,
+                    placed_area: None,
+                    placed_rect: None,
                 })
             },
         );
@@ -140,22 +142,21 @@ fn main() {
                 cx.update(|cx| cx.quit());
                 return;
             };
-            // A stream of resizes can keep this task runnable indefinitely and
-            // starve window paint messages. Coalesce bursts before doing layout.
-            // Leave scheduling slack for a 120 Hz display. The Windows GPUI
-            // timer can round short waits up to a whole 15.6 ms clock tick.
-            const MIN_UPDATE_INTERVAL: Duration = Duration::from_millis(7);
+            // Coalesce bursts faster than the active display refresh budget so resizes
+            // never starve paint messages, while keeping 60-165+ Hz updates unthrottled.
+            let mut min_interval = Duration::from_micros(4_500);
             let mut last_show: Option<Instant> = None;
             while let Ok(mut display) = rx.recv().await {
                 if matches!(display, Display::Show(..))
                     && let Some(last) = last_show
-                    && last.elapsed() < MIN_UPDATE_INTERVAL
+                    && last.elapsed() < min_interval
                 {
+                    let wait_interval = min_interval;
                     cx.background_executor()
                         .spawn(async move {
-                            let delay = MIN_UPDATE_INTERVAL.saturating_sub(last.elapsed());
+                            let delay = wait_interval.saturating_sub(last.elapsed());
                             if !delay.is_zero() {
-                                std::thread::sleep(delay);
+                                native::sleep_precise(delay);
                             }
                         })
                         .await;
@@ -178,9 +179,11 @@ fn main() {
                                 let Some(area) = native::work_area(a) else {
                                     native::hide(hwnd);
                                     v.visible = false;
-                                    v.placed = None;
+                                    v.placed_area = None;
+                                    v.placed_rect = None;
                                     return None;
                                 };
+                                let interval = area.min_update_interval();
                                 let is_emoji = emoji.is_some();
                                 let (width, height, text_changed) = if is_emoji {
                                     (EMOJI_PANEL_WIDTH, EMOJI_PANEL_HEIGHT, v.emoji != emoji)
@@ -189,21 +192,23 @@ fn main() {
                                     let text_changed = v.emoji.is_some()
                                         || v.f.choices != f.choices
                                         || v.cfg.font != cfg.font
-                                        || v.placed.is_none_or(|(_, old, ..)| old != area);
+                                        || v.placed_area != Some(area);
                                     if text_changed {
                                         v.layout = measure_candidates(w, &f, sz, area.logical());
                                     }
                                     (v.layout.width, v.layout.height, text_changed)
                                 };
                                 perf::mark("layout", f.serial);
-                                let key = (a, area, width.ceil() as i32, height.ceil() as i32);
-                                let place_needed = !v.visible || v.placed != Some(key);
+                                let next_rect = native::compute_rect(a, area, width, height);
+                                let prev_rect = if v.visible { v.placed_rect } else { None };
+                                let place_needed = prev_rect != Some(next_rect);
+                                let resized = prev_rect.is_none_or(|p| p.w != next_rect.w || p.h != next_rect.h);
                                 let visual_changed = text_changed
                                     || !v.visible
                                     || v.emoji != emoji
                                     || v.f.selected != f.selected
                                     || v.cfg.theme != cfg.theme
-                                    || v.a != a;
+                                    || v.a.sink != a.sink;
                                 if visual_changed {
                                     v.click_serial = Rc::new(Cell::new(f.serial));
                                 } else {
@@ -214,23 +219,25 @@ fn main() {
                                 v.a = a;
                                 v.cfg = cfg;
                                 v.visible = true;
-                                v.placed = Some(key);
+                                v.placed_area = Some(area);
+                                v.placed_rect = Some(next_rect);
                                 if place_needed {
-                                    Some((hwnd, a, area, width, height, v.f.serial))
+                                    Some((hwnd, prev_rect, next_rect, visual_changed || resized, interval, v.f.serial))
                                 } else {
                                     if visual_changed {
                                         perf::mark("refresh", v.f.serial);
                                         cx.notify();
                                         w.refresh();
                                     }
-                                    None
+                                    Some((hwnd, None, next_rect, false, interval, 0))
                                 }
                             }
                             _ => {
                                 if v.visible {
                                     native::hide(hwnd);
                                     v.visible = false;
-                                    v.placed = None;
+                                    v.placed_area = None;
+                                    v.placed_rect = None;
                                 }
                                 v.emoji = None;
                                 None
@@ -238,21 +245,27 @@ fn main() {
                         }
                     })
                 });
-                if let Ok(Some((h, a, area, width, height, serial))) = change {
-                    perf::mark("place", serial);
-                    let shown = native::place(h, a, area, width, height);
-                    let _ = cx.update(|cx| {
-                        window.update(cx, |v, w, cx| {
-                            if shown {
-                                perf::mark("refresh", serial);
-                                w.refresh();
-                                cx.notify();
-                            } else {
-                                v.visible = false;
-                                v.placed = None;
-                            }
-                        })
-                    });
+                if let Ok(Some((h, prev_rect, next_rect, needs_draw, interval, serial))) = change {
+                    min_interval = interval;
+                    if serial != 0 {
+                        perf::mark("place", serial);
+                        let shown = native::place(h, prev_rect, next_rect);
+                        if !shown || needs_draw {
+                            let _ = cx.update(|cx| {
+                                window.update(cx, |v, w, cx| {
+                                    if shown {
+                                        perf::mark("refresh", serial);
+                                        cx.notify();
+                                        w.refresh();
+                                    } else {
+                                        v.visible = false;
+                                        v.placed_area = None;
+                                        v.placed_rect = None;
+                                    }
+                                })
+                            });
+                        }
+                    }
                 }
             }
         })

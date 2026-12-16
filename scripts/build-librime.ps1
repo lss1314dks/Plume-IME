@@ -137,7 +137,10 @@ void __stdcall __std_rotate(void* first, void* mid, void* last) {
 $patchDir = Join-Path $root 'patches\librime-1.18.0'
 $patches = @()
 if ($PatchSet -in @('B', 'AB')) { $patches += Join-Path $patchDir '0001-table-query-zero-alloc-dfs.patch' }
-if ($PatchSet -eq 'AB') { $patches += Join-Path $patchDir '0002-syllabifier-per-vertex-dominance.patch' }
+if ($PatchSet -eq 'AB') {
+    $patches += Join-Path $patchDir '0002-syllabifier-per-vertex-dominance.patch'
+    $patches += Join-Path $patchDir '0003-user-dict-cache-fast-lookup.patch'
+}
 foreach ($p in $patches) {
     Write-Output "Applying patch: $(Split-Path -Leaf $p)"
     Push-Location $srcDir

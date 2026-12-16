@@ -64,6 +64,7 @@ impl ITfEditSession_Impl for Edit_Impl{
     fn DoEditSession(&self,ec:u32)->Result<()>{unsafe{
         let s=&self.state;
         if s.session.get()!=self.generation{return Ok(())}
+        let mut skip_layout_query = false;
         if let Some(k)=self.key.clone(){
             if private(&self.ctx,ec){s.current.replace(Frame::default());return Ok(())}
             let k = match k {
@@ -84,6 +85,7 @@ impl ITfEditSession_Impl for Edit_Impl{
                     && prev.preedit==f.preedit
                     && prev.caret==f.caret
             };
+            skip_layout_query = text_same;
             let eaten=f.eaten;
             let has_ui=!f.choices.is_empty() || f.emoji;
             let needs_write=!text_same
@@ -98,6 +100,10 @@ impl ITfEditSession_Impl for Edit_Impl{
             ui::publish(s);
         }
         if s.visible.get() && let Some(comp)=s.composition.borrow().clone(){
+            if skip_layout_query && let Some(old) = s.last.get() {
+                s.ask(Action::Show(old));
+                return Ok(());
+            }
             let view=self.ctx.GetActiveView()?;
             let hwnd=view.GetWnd().ok().filter(|h|!h.is_invalid()).unwrap_or_else(||GetFocus());
             let range=comp.GetRange()?;

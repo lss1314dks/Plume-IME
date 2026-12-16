@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::PathBuf,
     cell::RefCell,
     sync::OnceLock,
@@ -17,14 +17,17 @@ struct EmojiEntry {
     id: u16,
     glyph: &'static str,
     shortcode: &'static str,
-    shortcodes: Vec<&'static str>,
+    shortcodes_start: u16,
+    shortcodes_len: u8,
     name: &'static str,
-    name_lower: String,
-    aliases: Vec<&'static str>,
+    aliases_start: u16,
+    aliases_len: u8,
 }
 
 struct EmojiCatalog {
     entries: Vec<EmojiEntry>,
+    shortcode_pool: Vec<&'static str>,
+    alias_pool: Vec<&'static str>,
     by_glyph: HashMap<&'static str, u16>,
     groups: [Vec<u16>; 10],
 }
@@ -46,6 +49,10 @@ pub fn flush_emoji_history() {
     HISTORY.with_borrow_mut(History::flush);
 }
 
+pub fn emoji_history_dirty() -> bool {
+    HISTORY.with_borrow(|history| history.dirty)
+}
+
 fn group_index(g: emojis::Group) -> usize {
     match g {
         emojis::Group::SmileysAndEmotion => 1,
@@ -63,52 +70,71 @@ fn group_index(g: emojis::Group) -> usize {
 fn catalog() -> &'static EmojiCatalog {
     CATALOG.get_or_init(|| {
         let mut entries = Vec::with_capacity(2048);
+        let mut shortcode_pool = Vec::with_capacity(2560);
         let mut by_glyph = HashMap::with_capacity(2048);
-        let mut seen = HashSet::with_capacity(2048);
         let mut groups: [Vec<u16>; 10] = std::array::from_fn(|_| Vec::new());
 
         for e in emojis::iter() {
             let glyph = e.as_str();
-            if !seen.insert(glyph) {
+            if by_glyph.contains_key(glyph) {
                 continue;
             }
             let Ok(id) = u16::try_from(entries.len()) else { break };
-            let shortcodes: Vec<&'static str> = e.shortcodes().collect();
-            let shortcode = shortcodes.first().copied().unwrap_or("");
+            let sc_start = shortcode_pool.len() as u16;
+            shortcode_pool.extend(e.shortcodes());
+            let sc_len = (shortcode_pool.len() - sc_start as usize).min(u8::MAX as usize) as u8;
+            let shortcode = if sc_len > 0 { shortcode_pool[sc_start as usize] } else { "" };
             let name = e.name();
             let grp = group_index(e.group());
             entries.push(EmojiEntry {
                 id,
                 glyph,
                 shortcode,
-                shortcodes,
+                shortcodes_start: sc_start,
+                shortcodes_len: sc_len,
                 name,
-                name_lower: name.to_ascii_lowercase(),
-                aliases: Vec::new(),
+                aliases_start: 0,
+                aliases_len: 0,
             });
             by_glyph.insert(glyph, id);
             groups[grp].push(id);
         }
 
+        let mut alias_pairs: Vec<(u16, &'static str)> = Vec::with_capacity(ALIASES.len() * 3);
         for &(glyph, alias_list) in ALIASES {
             if let Some(id) = resolve_glyph(&by_glyph, glyph) {
-                let entry = &mut entries[id as usize];
                 for &a in alias_list {
-                    if !entry.aliases.contains(&a) {
-                        entry.aliases.push(a);
-                    }
+                    alias_pairs.push((id, a));
                 }
             }
         }
+        alias_pairs.sort_by_key(|&(id, _)| id);
+        let mut alias_pool = Vec::with_capacity(alias_pairs.len());
+        let mut i = 0;
+        while i < alias_pairs.len() {
+            let id = alias_pairs[i].0;
+            let start = alias_pool.len() as u16;
+            while i < alias_pairs.len() && alias_pairs[i].0 == id {
+                let a = alias_pairs[i].1;
+                if !alias_pool[start as usize..].contains(&a) {
+                    alias_pool.push(a);
+                }
+                i += 1;
+            }
+            let len = (alias_pool.len() - start as usize).min(u8::MAX as usize) as u8;
+            entries[id as usize].aliases_start = start;
+            entries[id as usize].aliases_len = len;
+        }
 
-        let mut pop_seen = HashSet::new();
+        let mut pop_seen = vec![false; entries.len()];
         for &glyph in POPULAR_GLYPHS {
-            if let Some(id) = resolve_glyph(&by_glyph, glyph) && pop_seen.insert(id) {
+            if let Some(id) = resolve_glyph(&by_glyph, glyph) && !pop_seen[id as usize] {
+                pop_seen[id as usize] = true;
                 groups[0].push(id);
             }
         }
 
-        EmojiCatalog { entries, by_glyph, groups }
+        EmojiCatalog { entries, shortcode_pool, alias_pool, by_glyph, groups }
     })
 }
 
@@ -119,7 +145,50 @@ fn resolve_glyph(by_glyph: &HashMap<&'static str, u16>, glyph: &str) -> Option<u
     emojis::get(glyph).and_then(|e| by_glyph.get(e.as_str()).copied())
 }
 
+#[inline]
+fn ascii_starts_with_lower(haystack: &str, q_lower: &str) -> bool {
+    let hb = haystack.as_bytes();
+    let qb = q_lower.as_bytes();
+    hb.len() >= qb.len() && hb[..qb.len()].iter().zip(qb).all(|(&h, &q)| h.to_ascii_lowercase() == q)
+}
+
+#[inline]
+fn ascii_contains_lower(haystack: &str, q_lower: &str) -> bool {
+    let hb = haystack.as_bytes();
+    let qb = q_lower.as_bytes();
+    if qb.is_empty() {
+        return true;
+    }
+    if hb.len() < qb.len() {
+        return false;
+    }
+    let first = qb[0];
+    let limit = hb.len() - qb.len();
+    let mut i = 0;
+    while i <= limit {
+        if hb[i].to_ascii_lowercase() == first
+            && hb[i + 1..i + qb.len()].iter().zip(&qb[1..]).all(|(&h, &q)| h.to_ascii_lowercase() == q)
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 impl EmojiCatalog {
+    #[inline]
+    fn shortcodes(&self, e: &EmojiEntry) -> &[&'static str] {
+        let s = e.shortcodes_start as usize;
+        &self.shortcode_pool[s..s + e.shortcodes_len as usize]
+    }
+
+    #[inline]
+    fn aliases(&self, e: &EmojiEntry) -> &[&'static str] {
+        let s = e.aliases_start as usize;
+        &self.alias_pool[s..s + e.aliases_len as usize]
+    }
+
     fn cell(&self, id: u16) -> EmojiCell {
         let e = &self.entries[id as usize];
         EmojiCell { id: e.id, glyph: e.glyph, shortcode: e.shortcode, name: e.name }
@@ -130,17 +199,17 @@ impl EmojiCatalog {
             return false;
         }
         self.entries.iter().any(|e| {
-            e.shortcodes.iter().any(|s| s.starts_with(q))
-                || e.aliases.iter().any(|a| a.starts_with(q))
+            self.shortcodes(e).iter().any(|s| s.starts_with(q))
+                || self.aliases(e).iter().any(|a| a.starts_with(q))
         })
     }
 
     fn exact_match(&self, q: &str, mru: &[u16]) -> Option<u16> {
         let mut best: Option<(u8, usize, u16)> = None;
         for e in &self.entries {
-            let tier = if e.shortcodes.contains(&q) {
+            let tier = if self.shortcodes(e).contains(&q) {
                 0
-            } else if e.aliases.contains(&q) {
+            } else if self.aliases(e).contains(&q) {
                 1
             } else {
                 continue;
@@ -153,37 +222,68 @@ impl EmojiCatalog {
         best.map(|(_, _, id)| id)
     }
 
-    fn search(&self, q: &str, mru: &[u16]) -> Vec<u16> {
-        let mut scored: Vec<(u8, usize, u16)> = Vec::new();
-        for e in &self.entries {
-            let tier = if e.shortcodes.contains(&q) {
-                0
-            } else if e.shortcodes.iter().any(|s| s.starts_with(q)) {
-                1
-            } else if e.aliases.contains(&q) {
-                2
-            } else if e.aliases.iter().any(|a| a.starts_with(q)) {
-                3
-            } else if name_word_prefix(&e.name_lower, q) {
-                4
-            } else if e.shortcodes.iter().any(|s| s.contains(q)) || e.name_lower.contains(q) {
-                5
-            } else {
-                continue;
-            };
-            scored.push((tier, mru_pos(mru, e.id), e.id));
+    #[inline]
+    fn score_entry(&self, e: &EmojiEntry, q: &str) -> Option<u8> {
+        let sc = self.shortcodes(e);
+        let al = self.aliases(e);
+        if sc.contains(&q) {
+            Some(0)
+        } else if sc.iter().any(|s| s.starts_with(q)) {
+            Some(1)
+        } else if al.contains(&q) {
+            Some(2)
+        } else if al.iter().any(|a| a.starts_with(q)) {
+            Some(3)
+        } else if name_word_prefix(e.name, q) {
+            Some(4)
+        } else if sc.iter().any(|s| s.contains(q)) || ascii_contains_lower(e.name, q) {
+            Some(5)
+        } else {
+            None
+        }
+    }
+
+    fn search_in(&self, subset: Option<&[u16]>, q: &str, mru: &[u16]) -> Vec<u16> {
+        let mut scored: Vec<(u8, usize, u16)> = Vec::with_capacity(subset.map_or(64, |s| s.len()));
+        if let Some(ids) = subset {
+            for &id in ids {
+                let e = &self.entries[id as usize];
+                if let Some(tier) = self.score_entry(e, q) {
+                    scored.push((tier, mru_pos(mru, e.id), e.id));
+                }
+            }
+        } else {
+            for e in &self.entries {
+                if let Some(tier) = self.score_entry(e, q) {
+                    scored.push((tier, mru_pos(mru, e.id), e.id));
+                }
+            }
         }
         scored.sort_unstable();
         scored.into_iter().map(|(_, _, id)| id).collect()
     }
 }
 
-fn name_word_prefix(name_lower: &str, q: &str) -> bool {
-    name_lower.starts_with(q)
-        || name_lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w.starts_with(q))
+fn name_word_prefix(name: &str, q_lower: &str) -> bool {
+    if ascii_starts_with_lower(name, q_lower) {
+        return true;
+    }
+    let bytes = name.as_bytes();
+    for i in 1..bytes.len() {
+        if !bytes[i - 1].is_ascii_alphanumeric() && bytes[i].is_ascii_alphanumeric() {
+            if ascii_starts_with_lower(&name[i..], q_lower) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
+#[inline]
 fn mru_pos(mru: &[u16], id: u16) -> usize {
+    if mru.is_empty() {
+        return usize::MAX;
+    }
     mru.iter().position(|&x| x == id).unwrap_or(usize::MAX)
 }
 
@@ -236,8 +336,13 @@ impl History {
         })
     }
 
+    fn slice(&mut self) -> &[u16] {
+        if self.enabled { self.list().as_slice() } else { &[] }
+    }
+
+    #[cfg(test)]
     fn snapshot(&mut self) -> Vec<u16> {
-        if self.enabled { self.list().clone() } else { Vec::new() }
+        self.slice().to_vec()
     }
 
     fn record(&mut self, id: u16) {
@@ -344,19 +449,27 @@ impl EmojiSession {
     }
 
     fn refresh(&mut self) {
+        self.refresh_with_subset(false);
+    }
+
+    fn refresh_with_subset(&mut self, narrow: bool) {
         let cat = catalog();
-        let mru = self.with_history(History::snapshot);
         if !self.query.is_empty() {
-            self.matches = cat.search(&self.query.to_ascii_lowercase(), &mru);
+            let q = self.query.to_ascii_lowercase();
+            let prev = if narrow { Some(self.matches.as_slice()) } else { None };
+            self.matches = self.with_history(|h| cat.search_in(prev, &q, h.slice()));
         } else if self.category == 0 {
-            let mut list = Vec::with_capacity(EMOJI_PAGE_SIZE.max(mru.len()));
-            list.extend_from_slice(&mru);
-            for &id in &cat.groups[0] {
-                if !list.contains(&id) {
-                    list.push(id);
+            self.matches = self.with_history(|h| {
+                let mru = h.slice();
+                let mut list = Vec::with_capacity(EMOJI_PAGE_SIZE.max(mru.len()));
+                list.extend_from_slice(mru);
+                for &id in &cat.groups[0] {
+                    if !list.contains(&id) {
+                        list.push(id);
+                    }
                 }
-            }
-            self.matches = list;
+                list
+            });
         } else {
             self.matches = cat.groups[self.category.min(9)].clone();
         }
@@ -396,10 +509,11 @@ impl EmojiSession {
     fn push_query(&mut self, c: char) -> EmojiAction {
         if self.query.len() < MAX_QUERY_LEN {
             // Keep the original input for preedit and all literal commit paths.
+            let narrow = !self.query.is_empty();
             self.query.push(c);
             self.page = 0;
             self.selected = 0;
-            self.refresh();
+            self.refresh_with_subset(narrow);
         }
         EmojiAction::Stay
     }
@@ -412,8 +526,8 @@ impl EmojiSession {
                     self.close();
                     return EmojiAction::Commit(punct(':'));
                 }
-                let mru = self.with_history(History::snapshot);
-                if let Some(id) = catalog().exact_match(&self.query.to_ascii_lowercase(), &mru) {
+                let q = self.query.to_ascii_lowercase();
+                if let Some(id) = self.with_history(|h| catalog().exact_match(&q, h.slice())) {
                     return self.commit_id(id);
                 }
                 let literal = format!(":{}:", self.query);

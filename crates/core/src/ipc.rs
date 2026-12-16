@@ -1,7 +1,11 @@
 use super::*;
 use windows::{core::*,Win32::{Foundation::*,Storage::FileSystem::*,System::{IO::*,Pipes::*,RemoteDesktop::ProcessIdToSessionId,Threading::*}}};
-use std::sync::OnceLock;
+use std::{
+    cell::RefCell,
+    sync::{Arc, OnceLock, atomic::{AtomicUsize, Ordering}},
+};
 const LIMIT:usize=32768;
+const MAX_CONNS:usize=64;
 fn name()->&'static HSTRING{
     static NAME:OnceLock<HSTRING>=OnceLock::new();
     NAME.get_or_init(||{
@@ -69,63 +73,212 @@ fn decode_reply(serial: u32, bytes: &[u8]) -> Option<Reply> {
     (rejection.serial == serial).then_some(Err(rejection.error))
 }
 
+struct ClientConn {
+    pipe: Owned,
+    event: Owned,
+    reply: Vec<u8>,
+}
+
+enum CallErr {
+    Disconnected,
+    Failed,
+}
+
+impl ClientConn {
+    fn connect() -> Option<Self> {
+        unsafe {
+            let open = || CreateFileW(
+                name(),
+                GENERIC_READ.0 | GENERIC_WRITE.0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+                None,
+            );
+            let mut pipe_handle = None;
+            for attempt in 0..4 {
+                match open() {
+                    Ok(h) => { pipe_handle = Some(Owned(h)); break; }
+                    Err(e) if e.code() == ERROR_PIPE_BUSY.to_hresult() && attempt < 3 => {
+                        let _ = WaitNamedPipeW(name(), 15);
+                    }
+                    Err(e) => {
+                        if std::env::var_os("SUYAN_DIAG").is_some() {
+                            eprintln!("pipe open {:?}", e.code());
+                        }
+                        return None;
+                    }
+                }
+            }
+            let pipe = pipe_handle?;
+            if !crate::peer::verify(pipe.0) { return None; }
+            SetNamedPipeHandleState(pipe.0, Some(&PIPE_READMODE_MESSAGE), None, None).ok()?;
+            let event = Owned(CreateEventW(None, true, false, None).ok()?);
+            Some(Self { pipe, event, reply: vec![0u8; LIMIT] })
+        }
+    }
+
+    fn transact(&mut self, req: &Request, packet: &[u8]) -> std::result::Result<Option<Reply>, CallErr> {
+        unsafe {
+            let _ = ResetEvent(self.event.0);
+            let mut ov = OVERLAPPED { hEvent: self.event.0, ..Default::default() };
+            let mut n = 0;
+            let res = TransactNamedPipe(
+                self.pipe.0,
+                Some(packet.as_ptr().cast()),
+                packet.len() as u32,
+                Some(self.reply.as_mut_ptr().cast()),
+                LIMIT as u32,
+                &mut n,
+                Some(&mut ov),
+            );
+            if let Err(e) = res {
+                let code = e.code();
+                if code == ERROR_BROKEN_PIPE.to_hresult()
+                    || code == ERROR_PIPE_NOT_CONNECTED.to_hresult()
+                    || code == ERROR_NO_DATA.to_hresult()
+                {
+                    return Err(CallErr::Disconnected);
+                }
+                if code != ERROR_IO_PENDING.to_hresult() {
+                    return Err(CallErr::Failed);
+                }
+                let limit = timeout_ms(&req.action);
+                if GetOverlappedResultEx(self.pipe.0, &ov, &mut n, limit, false).is_err() {
+                    let last = GetLastError();
+                    if last == ERROR_BROKEN_PIPE || last == ERROR_PIPE_NOT_CONNECTED || last == ERROR_NO_DATA {
+                        return Err(CallErr::Disconnected);
+                    }
+                    if std::env::var_os("SUYAN_DIAG").is_some() {
+                        eprintln!("pipe timeout {limit}");
+                    }
+                    let _ = CancelIoEx(self.pipe.0, Some(&ov));
+                    let _ = GetOverlappedResult(self.pipe.0, &ov, &mut n, true);
+                    return Err(CallErr::Failed);
+                }
+            }
+            Ok(decode_reply(req.serial, self.reply.get(..n as usize).ok_or(CallErr::Failed)?))
+        }
+    }
+}
+
+thread_local! {
+    static CLIENT: RefCell<Option<ClientConn>> = const { RefCell::new(None) };
+}
+
 pub fn call(req: &Request) -> Option<Frame> {
     call_checked(req)?.ok()
 }
 
 pub fn call_checked(req: &Request) -> Option<Reply> {
-    let packet=encode(req)?;
-    let mut reply=[0u8;LIMIT];
-    unsafe {
-        let open=||CreateFileW(name(),GENERIC_READ.0|GENERIC_WRITE.0,FILE_SHARE_NONE,None,OPEN_EXISTING,
-            FILE_FLAG_OVERLAPPED|SECURITY_SQOS_PRESENT|SECURITY_IDENTIFICATION,None);
-        let pipe=Owned(open().or_else(|e|{
-            if e.code()!=ERROR_PIPE_BUSY.to_hresult(){return Err(e)}
-            let _=WaitNamedPipeW(name(),15);open()
-        }).inspect_err(|e|{if std::env::var_os("SUYAN_DIAG").is_some(){eprintln!("pipe open {:?}",e.code());}}).ok()?);
-        if !crate::peer::verify(pipe.0){return None}
-        SetNamedPipeHandleState(pipe.0,Some(&PIPE_READMODE_MESSAGE),None,None).ok()?;
-        let event=Owned(CreateEventW(None,true,false,None).ok()?);
-        let mut ov=OVERLAPPED{hEvent:event.0,..Default::default()};
-        let mut n=0;
-        let res=TransactNamedPipe(pipe.0,Some(packet.as_ptr().cast()),packet.len() as u32,
-            Some(reply.as_mut_ptr().cast()),LIMIT as u32,&mut n,Some(&mut ov));
-        if let Err(e)=res {
-            if e.code()!=ERROR_IO_PENDING.to_hresult(){return None;}
-            let limit=timeout_ms(&req.action);
-            if GetOverlappedResultEx(pipe.0,&ov,&mut n,limit,false).is_err(){
-                if std::env::var_os("SUYAN_DIAG").is_some(){eprintln!("pipe timeout {limit}");} let _=CancelIoEx(pipe.0,Some(&ov));
-                let _=GetOverlappedResult(pipe.0,&ov,&mut n,true);
-                return None
+    let packet = encode(req)?;
+    let is_shutdown = matches!(req.action, Action::Shutdown);
+    CLIENT.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        for attempt in 0..2 {
+            let reused = slot.is_some();
+            if slot.is_none() {
+                *slot = ClientConn::connect();
+            }
+            let conn = slot.as_mut()?;
+            match conn.transact(req, &packet) {
+                Ok(reply) => {
+                    if is_shutdown {
+                        *slot = None;
+                    }
+                    return reply;
+                }
+                Err(CallErr::Disconnected) if reused && attempt == 0 => {
+                    *slot = None;
+                    continue;
+                }
+                Err(_) => {
+                    *slot = None;
+                    return None;
+                }
             }
         }
-        decode_reply(req.serial, reply.get(..n as usize)?)
-    }
+        None
+    })
 }
 pub fn control(action:Action)->bool{ call(&Request{session:0,serial:0,action}).is_some_and(|f|f.eaten) }
 
-pub fn serve(mut process:impl FnMut(Request)->Option<Reply>)->Result<()> {
+pub fn serve<F>(process: F) -> Result<()>
+where
+    F: Fn(Request) -> Option<Reply> + Send + Sync + 'static,
+{
+    let process = Arc::new(process);
+    let active = Arc::new(AtomicUsize::new(0));
     unsafe {
         loop {
-            let handle=CreateNamedPipeW(name(),PIPE_ACCESS_DUPLEX,
-                PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_WAIT|PIPE_REJECT_REMOTE_CLIENTS,8,LIMIT as u32,LIMIT as u32,10,None);
-            if handle.is_invalid(){return Err(Error::from_thread())}
-            let p=Owned(handle);
-            if let Err(e)=ConnectNamedPipe(p.0,None){
-                if e.code()!=ERROR_PIPE_CONNECTED.to_hresult(){continue;}
+            let handle = CreateNamedPipeW(
+                name(),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                PIPE_UNLIMITED_INSTANCES,
+                LIMIT as u32,
+                LIMIT as u32,
+                10,
+                None,
+            );
+            if handle.is_invalid() { return Err(Error::from_thread()); }
+            let p = Owned(handle);
+            if let Err(e) = ConnectNamedPipe(p.0, None) {
+                if e.code() != ERROR_PIPE_CONNECTED.to_hresult() { continue; }
             }
-            let mut buf=[0u8;LIMIT];let mut n=0;let mut pid=0;
-            if ReadFile(p.0,Some(&mut buf),Some(&mut n),None).is_ok()
-                && GetNamedPipeClientProcessId(p.0,&mut pid).is_ok()
-                && let Some(req)=decode::<Request>(&buf[..n as usize])
-                && (if req.session==0 {matches!(req.action,Action::Ping|Action::Reload|Action::ReloadSettings|Action::Shutdown)} else {req.session>>32==pid as u64})
-            {
-                let serial = req.serial;
-                if let Some(out) = process(req).and_then(|reply| encode_reply(serial, reply)) {
-                    let _=WriteFile(p.0,Some(&out),Some(&mut n),None);
-                    let _=FlushFileBuffers(p.0);
+            if active.load(Ordering::Relaxed) >= MAX_CONNS {
+                continue;
+            }
+            active.fetch_add(1, Ordering::Relaxed);
+            let proc_fn = process.clone();
+            let active_cnt = active.clone();
+            let raw = p.0.0 as usize;
+            std::mem::forget(p);
+            std::thread::spawn(move || {
+                struct Guard(Arc<AtomicUsize>);
+                impl Drop for Guard {
+                    fn drop(&mut self) { self.0.fetch_sub(1, Ordering::Relaxed); }
                 }
-            }
+                let _guard = Guard(active_cnt);
+                let pipe = Owned(HANDLE(raw as *mut _));
+                let mut pid = 0u32;
+                if GetNamedPipeClientProcessId(pipe.0, &mut pid).is_err() {
+                    return;
+                }
+                let mut buf = vec![0u8; LIMIT];
+                loop {
+                    let mut n = 0u32;
+                    if ReadFile(pipe.0, Some(&mut buf), Some(&mut n), None).is_err() || n == 0 {
+                        break;
+                    }
+                    let Some(req) = decode::<Request>(&buf[..n as usize]) else {
+                        break;
+                    };
+                    let authorized = if req.session == 0 {
+                        matches!(req.action, Action::Ping | Action::Reload | Action::ReloadSettings | Action::Shutdown)
+                    } else {
+                        req.session >> 32 == pid as u64
+                    };
+                    if !authorized {
+                        break;
+                    }
+                    let serial = req.serial;
+                    let is_shutdown = matches!(req.action, Action::Shutdown);
+                    if let Some(out) = proc_fn(req).and_then(|reply| encode_reply(serial, reply)) {
+                        let mut written = 0u32;
+                        if WriteFile(pipe.0, Some(&out), Some(&mut written), None).is_err() {
+                            break;
+                        }
+                        if is_shutdown {
+                            let _ = FlushFileBuffers(pipe.0);
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            });
         }
     }
 }

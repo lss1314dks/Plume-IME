@@ -8,13 +8,13 @@ pub fn start(ui:Sender<Display>)->anyhow::Result<()>{
     let mut e=Engine::open()?;
     let modes=home().join("modes.json");
     let mut saved:HashMap<String,bool>=fs::read(&modes).ok().and_then(|b|serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let (tx,rx)=mpsc::sync_channel::<(Request,Option<WordIndex>,mpsc::SyncSender<ipc::Reply>)>(16);
+    let (tx,rx)=mpsc::sync_channel::<(Request,Option<WordIndex>,mpsc::SyncSender<ipc::Reply>)>(64);
     let loading=Arc::new(Mutex::new(()));
     for _ in 0..4 {
         let tx=tx.clone();
         let loading=loading.clone();
         std::thread::spawn(move||{
-            let _=ipc::serve(|r|{
+            let _=ipc::serve(move |r|{
                 let wait=ipc::broker_timeout(&r.action);
                 let (reply,recv)=mpsc::sync_channel(1);
                 // Only one pipe worker can build an index; leave the others free for keys.
@@ -34,16 +34,23 @@ pub fn start(ui:Sender<Display>)->anyhow::Result<()>{
     let mut dirty=false;
     let mut last_maint=Instant::now();
     loop{
-        let (r,words,reply)=match rx.recv_timeout(Duration::from_secs(1)){
-            Ok(pair)=>pair,
-            Err(mpsc::RecvTimeoutError::Disconnected)=>anyhow::bail!("Pipe closed"),
-            Err(_)=>{
-                flush_emoji_history();
-                if dirty {persist(&saved);dirty=false;}
-                sessions.retain(|i,s|*i==shown||s.touched.elapsed()<Duration::from_secs(600));
-                last_maint=Instant::now();
-                continue
-            }
+        let idle_wait = next_idle_wait(dirty || emoji_history_dirty(), &sessions, shown);
+        let (r,words,reply)=match idle_wait {
+            None => match rx.recv() {
+                Ok(pair)=>pair,
+                Err(_)=>anyhow::bail!("Pipe closed"),
+            },
+            Some(dur) => match rx.recv_timeout(dur) {
+                Ok(pair)=>pair,
+                Err(mpsc::RecvTimeoutError::Disconnected)=>anyhow::bail!("Pipe closed"),
+                Err(mpsc::RecvTimeoutError::Timeout)=>{
+                    flush_emoji_history();
+                    if dirty {persist(&saved);dirty=false;}
+                    sessions.retain(|i,s|*i==shown||s.touched.elapsed()<Duration::from_secs(600));
+                    last_maint=Instant::now();
+                    continue
+                }
+            },
         };
         let maintain=last_maint.elapsed()>=Duration::from_secs(30);
         if maintain {
@@ -144,6 +151,23 @@ fn reload(
     *engine = next;
     configure_emoji_history(engine.settings.emoji_history);
     Ok(())
+}
+fn next_idle_wait(has_dirty: bool, sessions: &HashMap<u64, Entry>, shown: u64) -> Option<Duration> {
+    if has_dirty {
+        return Some(Duration::from_secs(2));
+    }
+    let mut earliest: Option<Duration> = None;
+    for (id, entry) in sessions {
+        if *id == shown {
+            continue;
+        }
+        let rem = Duration::from_secs(600).saturating_sub(entry.touched.elapsed());
+        earliest = Some(match earliest {
+            Some(prev) => prev.min(rem),
+            None => rem,
+        });
+    }
+    earliest.map(|d| d.max(Duration::from_millis(100)))
 }
 fn persist(map:&HashMap<String,bool>){
     let temp=home().join("modes.tmp");

@@ -3,7 +3,7 @@ use suyan_core::*;
 use anyhow::{Result,ensure};
 mod emoji;
 mod emoji_aliases;
-pub use emoji::{configure_emoji_history, flush_emoji_history};
+pub use emoji::{configure_emoji_history, emoji_history_dirty, flush_emoji_history};
 
 unsafe extern "C" {
     fn sy_start(shared:*const c_char,user:*const c_char);
@@ -51,13 +51,14 @@ impl WordIndex {
                 words.insert(a.to_string(), vec![b.to_string()]);
             }
         }
-        // Explicit short codes take precedence. Deduplicate across sources on reload.
-        let mut seen = std::collections::HashSet::new();
+        // Explicit short codes take precedence. Deduplicate across sources without cloning every entry twice.
+        let extra_entries: usize = sources.iter().map(|(_, s)| s.entries.len()).sum();
+        words.reserve(extra_entries);
         for (_, source) in sources {
             for (key, value) in source.entries {
-                if seen.insert((key.clone(), value.clone())) {
-                    let list = words.entry(key).or_default();
-                    if list.first() != Some(&value) { list.push(value); }
+                let list = words.entry(key).or_default();
+                if !list.iter().any(|existing| existing == &value) {
+                    list.push(value);
                 }
             }
         }
@@ -176,8 +177,16 @@ impl Session{
     fn raw_len(&self)->usize{
         unsafe{let p=sy_raw(self.id);if p.is_null(){0}else{CStr::from_ptr(p).to_bytes().len()}}
     }
+    fn may_trigger_fuzzy(mask: u8, raw: &str) -> bool {
+        raw.bytes().any(|b| {
+            (mask & 1 != 0 && matches!(b, b'z' | b'c' | b's'))
+                || (mask & 2 != 0 && b == b'n')
+                || (mask & 4 != 0 && matches!(b, b'n' | b'l'))
+        })
+    }
     fn exact_rank(&mut self,raw:&str,f:&Frame)->usize {
         if self.exact==0 || self.prefix!=0 || f.choices.len()<2 ||
+            !Self::may_trigger_fuzzy(self.schema.0, raw) ||
             !raw.bytes().any(|c| b"aeiouv".contains(&c)) || !raw.bytes().all(|c|c.is_ascii_lowercase() || c==b'\'') ||
             !f.preedit.is_ascii() {return 0;}
         let mut strict=Frame::default();
