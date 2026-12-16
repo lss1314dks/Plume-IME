@@ -19,13 +19,11 @@
 
 | 检查项 | 命令 / 目标 | 结果 |
 | :--- | :--- | :--- |
-| 单元与集成测试（Core / Engine / Settings / TSF） | `cargo test --locked -p suyan-core -p suyan-engine -p suyan-settings -p suyan-tsf` | **33 / 33 通过**（`suyan-core` 10、`suyan-engine` 15、`verify` 1、`suyan-settings` 7） |
-| Broker 后端编译检查 | `cargo check --locked -p suyan --no-default-features --features gpui-popup` | **通过（0 错误）** |
-| Release 全量构建（x64 + x86） | `suyan-core`, `suyan-engine`, `suyan-settings`, `suyan-tsf` (x64 & i686), `suyan` (`gpui-popup`) | **全部通过** |
+| 全仓单元与集成测试（含 OPT-09 原生弹窗） | `cargo test --workspace --locked` | **44 / 44 通过**（`suyan` 11、`suyan-core` 10、`suyan-engine` 15、`verify` 1、`suyan-settings` 7） |
+| 正式 Release 打包（x64 + x86 + 安装包） | `scripts/build.ps1 -SkipData` | **通过**，`dist/Plume-IME-Setup.exe` SHA-256: `E4332675B76AF6EDA2FCED2AB28ED0E2E4A7C722470EABCDB149BB36697F9246` |
+| TSF COM 导出校验（x64 + x86） | `scripts/check-dll.ps1` | **通过**（64 位与 32 位 `ITfTextInputProcessor` / `ITfKeyEventSink` 创建正常） |
 | 设置页前端语法检查 | `node --check crates/settings/ui/app.js` | **通过（exit 0）** |
-| 既有 120 句回归（`verify.exe --bench`） | `docs/sentences.tsv` (80) + `docs/sentences-extra.tsv` (40) | **100 / 120 首选命中**（与 0.1.5 基线完全一致，P50 233–238 µs，P95 577–750 µs） |
-
-> 说明：工作区存在外部并行进行的 `apps/` 原生弹窗未完成修改（`apps/src/popup/mod.rs` 尚未提交），为避免覆盖他人工作，本次验证通过 `--no-default-features --features gpui-popup` 独立验证 `apps/src/broker.rs` 编译，并未修改或提交上述外部改动文件。
+| 打包版 120 句回归（`build/verify.exe --bench`） | `docs/sentences.tsv` (80) + `docs/sentences-extra.tsv` (40) | **100 / 120 首选命中**（零回归，P50 199–208 µs，P95 503–511 µs） |
 
 ## 3. 引擎回放对照结果（M0 基线 vs M1 新版）
 
