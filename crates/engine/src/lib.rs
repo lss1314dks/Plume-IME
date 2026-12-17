@@ -4,6 +4,7 @@ use anyhow::{Result,ensure};
 mod emoji;
 mod emoji_aliases;
 mod literal;
+mod mixed;
 pub use emoji::{configure_emoji_history, emoji_history_dirty, flush_emoji_history};
 
 unsafe extern "C" {
@@ -30,8 +31,13 @@ extern "C" fn receive(ptr:*mut std::ffi::c_void,kind:i32,p:*const c_char,caret:i
         _=>f.choices.push(unsafe{string(p)})
     }
 }
-struct Runtime;
-impl Drop for Runtime{fn drop(&mut self){unsafe{sy_stop()}}}
+// Drop the shared scratch session before shutting down the native library.
+struct Runtime {
+    mixed: std::cell::RefCell<mixed::Decoder>,
+    _shutdown: Shutdown,
+}
+struct Shutdown;
+impl Drop for Shutdown{fn drop(&mut self){unsafe{sy_stop()}}}
 // Prepared without a Runtime or Rime handles, so indexing can run on a pipe
 // worker. Sessions share the finished, immutable snapshot on the broker thread.
 pub struct WordIndex(HashMap<String,Vec<String>>);
@@ -96,7 +102,8 @@ impl Engine{
             &fs::read_to_string(home().join("phrases.tsv")).unwrap_or_default(),
             dictionaries::load().unwrap_or_default(),
         );
-        Ok(Self{rt:Rc::new(Runtime),settings,words:Rc::new(words)})
+        let rt=Rc::new(Runtime{mixed:std::cell::RefCell::new(mixed::Decoder::new()),_shutdown:Shutdown});
+        Ok(Self{rt,settings,words:Rc::new(words)})
     }
     pub fn reload(&mut self) {
         if let Ok(words) = WordIndex::load() {
@@ -132,14 +139,14 @@ impl Engine{
         }
         Ok(Session{_rt:self.rt.clone(),id,exact,schema:schema(cfg),exact_raw:String::new(),promoted:0,words:self.words.clone(),page_size:cfg.page,english,punct_default:cfg.chinese_punctuation,wide:false,
             chinese:cfg.chinese_punctuation,emoji_enabled:cfg.emoji_picker,emoji:emoji::EmojiSession::default(),
-            literal_enabled:cfg.literal_protection,literal:None,literal_choice_idx:None,literal_inserted:false,recent_ascii:String::new(),
+            literal_enabled:cfg.literal_protection,literal:None,edit:None,injected:0..0,recent_ascii:String::new(),
             frame:Frame{english,..Default::default()},prefix:0,digit:false,quote:[false;2]})
     }
 }
 pub struct Session {
     _rt:Rc<Runtime>, id:usize, exact:usize, exact_raw:String, promoted:usize, page_size:usize, schema:(u8,bool), words:Rc<WordIndex>,
     punct_default:bool, english:bool,wide:bool,chinese:bool,emoji_enabled:bool,emoji:emoji::EmojiSession,
-    literal_enabled:bool,literal:Option<literal::LiteralSession>,literal_choice_idx:Option<usize>,literal_inserted:bool,recent_ascii:String,
+    literal_enabled:bool,literal:Option<literal::LiteralSession>,edit:Option<mixed::Edit>,injected:std::ops::Range<usize>,recent_ascii:String,
     prefix:usize,digit:bool,quote:[bool;2],pub frame:Frame
 }
 pub struct SessionUpdate {
@@ -173,7 +180,7 @@ impl Drop for Session{fn drop(&mut self){unsafe{
     if self.exact!=0 {sy_free(self.exact);}
 }}}
 impl Session{
-    pub fn reset(&mut self,english:bool){self.english=english;self.chinese=self.punct_default;self.wide=false;self.digit=false;self.quote=[false;2];self.emoji.close();self.literal=None;self.literal_choice_idx=None;self.literal_inserted=false;self.recent_ascii.clear();self.frame=self.finish(String::new());}
+    pub fn reset(&mut self,english:bool){self.english=english;self.chinese=self.punct_default;self.wide=false;self.digit=false;self.quote=[false;2];self.emoji.close();self.literal=None;self.injected=0..0;self.recent_ascii.clear();self.frame=self.finish(String::new());}
     pub fn set_english(&mut self, english: bool) {
         debug_assert!(self.frame.preedit.is_empty());
         self.english = english;
@@ -235,10 +242,9 @@ impl Session{
         let words=self.words.0.get(raw.as_str()).map(Vec::as_slice).unwrap_or_default();
         if page==0 {
             self.prefix=words.len();
-            self.literal_inserted=false;
-            self.literal_choice_idx=None;
+            self.injected=0..0;
         }
-        let lit_shift=if page>0 && self.literal_inserted {1} else {0};
+        let lit_shift=self.injected.len();
         let offset=(page*self.page_size).saturating_sub(lit_shift);
         let start=offset.saturating_sub(self.prefix);
         unsafe{sy_snapshot(self.id,start as i32,self.page_size as i32+1,std::ptr::from_mut(&mut f).cast(),receive)}
@@ -254,49 +260,54 @@ impl Session{
             self.exact_rank(&raw,&f)
         } else {0};
         if self.promoted>0 {f.choices[..=self.promoted].rotate_right(1);}
-        if page==0 && self.literal_enabled && !f.preedit.is_empty() && f.preedit.is_ascii()
-            && let Some(idx)=literal::should_inject_literal_candidate(&raw, self.prefix>0, &f.choices)
-        {
-            let pos=idx.min(f.choices.len());
-            f.choices.insert(pos, raw);
-            if f.choices.len()>self.page_size {
+        // Keep native choices reachable, including those pushed onto the next page.
+        if page==0 && !f.preedit.is_empty() && f.preedit.is_ascii() {
+            let mixed=if self.prefix==0 { self._rt.mixed.borrow_mut().compose(&raw,&f.choices) } else { None };
+            f.mixed_edit=mixed.as_ref().is_some_and(|(_,v)|v.iter().any(|s|!s.is_ascii()));
+            let extra=mixed.or_else(|| {
+                if !self.literal_enabled {return None;}
+                literal::should_inject_literal_candidate(&raw,self.prefix>0,&f.choices)
+                    .map(|idx|(idx,vec![raw]))
+            });
+            if let Some((idx,mut texts))=extra {
+                let pos=idx.min(f.choices.len());
+                texts.truncate(self.page_size.saturating_sub(pos.max(1)));
+                // A native promotion must never cross the page boundary.
+                if self.promoted>0 && self.promoted+texts.len()>=self.page_size {
+                    f.choices[..=self.promoted].rotate_left(1);
+                    self.promoted=0;
+                }
+                self.injected=pos..pos+texts.len();
+                f.choices.splice(pos..pos,texts);
+                f.more |= f.choices.len()>self.page_size;
                 f.choices.truncate(self.page_size);
-                f.more=true;
             }
-            self.literal_choice_idx=Some(pos);
-            self.literal_inserted=true;
-        } else if page>0 {
-            self.literal_choice_idx=None;
         }
         f.selected=f.selected.min(f.choices.len().saturating_sub(1));
         f
     }
     fn choose(&mut self,k:usize)->Frame{
         if k>=self.frame.choices.len(){return self.frame.clone();}
-        if self.frame.page==0 && self.literal_choice_idx==Some(k) {
+        if self.frame.page==0 && self.injected.contains(&k) {
             return self.finish(self.frame.choices[k].clone());
         }
-        let k_adj=if self.frame.page==0 && let Some(idx)=self.literal_choice_idx && k>idx {
-            k-1
-        } else {
-            k
-        };
+        let k_adj=if self.frame.page==0 && k>=self.injected.end {k-self.injected.len()} else {k};
         // Convert the visual position back to the engine index on every selection path.
         let original=if self.frame.page==0 {
             if k_adj==0 {self.promoted} else if k_adj<=self.promoted {k_adj-1} else {k_adj}
         } else {
             k_adj
         };
-        let lit_shift=if self.frame.page>0 && self.literal_inserted {1} else {0};
+        let lit_shift=if self.frame.page>0 {self.injected.len()} else {0};
         let pos=(self.frame.page*self.page_size).saturating_sub(lit_shift)+original;
         if pos<self.prefix {return self.finish(self.frame.choices[k].clone());}
         unsafe{sy_pick(self.id,(pos-self.prefix) as i32);}
         self.snapshot(0,0)
     }
     fn finish(&mut self,text:String)->Frame{
+        self.edit=None;
         self.literal=None;
-        self.literal_choice_idx=None;
-        self.literal_inserted=false;
+        self.injected=0..0;
         unsafe{
             sy_clear(self.id);
             if self.exact!=0 && !self.exact_raw.is_empty() {
@@ -323,6 +334,37 @@ impl Session{
     pub fn input(&mut self,key:Key)->Frame{
         use Key::*;
         self.frame.commit.clear();
+        if let Some(mut edit)=self.edit.take(){
+            if matches!(key,Enter|Shift) {
+                if matches!(key,Shift){self.english=!self.english;}
+                self.frame=self.finish(edit.raw);
+                self.frame.wide=self.wide;
+                return self.frame.clone()
+            }
+            if matches!(key,NextTab|PrevTab|Esc|Back|Space|Next|Prev|Up|Down|Pick(_)|Char('1'..='9'|'='|'-')){
+                let f=edit.handle(&mut self._rt.mixed.borrow_mut(),&key,&self.frame,self.page_size);
+                self.frame=if !f.commit.is_empty(){
+                    let mut done=self.finish(f.commit);
+                    done.wide=self.wide;
+                    done
+                }else if f.mixed_edit{
+                    self.edit=Some(edit);
+                    f
+                }else{edit.original};
+                return self.frame.clone()
+            }
+            // Resume normal input against the untouched original composition.
+            self.frame=edit.original;
+        }else if matches!(key,NextTab|PrevTab) && self.frame.mixed_edit {
+            let raw=if self.literal.is_some(){self.frame.preedit.clone()}else{self.raw()};
+            let edit=mixed::Edit::new(self.frame.clone(),raw);
+            if let Some(f)=edit.render(&mut self._rt.mixed.borrow_mut(),0,self.page_size)
+                && !f.preedit.is_empty(){
+                self.edit=Some(edit);
+                self.frame=f;
+            }
+            return self.frame.clone()
+        }
         if self.emoji.is_active() {
             self.recent_ascii.clear();
             let f = match key {
@@ -358,9 +400,14 @@ impl Session{
                 }
                 _ => {
                     let (chinese, wide, digit, quote) = (self.chinese, self.wide, self.digit, &mut self.quote);
+                    let edited=matches!(key,Char(_)|Back|Delete|Numpad(_));
                     let action = self.literal.as_mut().unwrap().handle(key, |c| punct_char(chinese, wide, digit, quote, c));
                     match action {
-                        literal::LiteralAction::Stay => self.literal.as_ref().unwrap().frame(self.english, self.wide),
+                        literal::LiteralAction::Stay => {
+                            let lit=self.literal.as_mut().unwrap();
+                            if edited {lit.refresh_mixed(&mut self._rt.mixed.borrow_mut());}
+                            lit.frame(self.english,self.wide)
+                        },
                         literal::LiteralAction::Commit(text) => self.finish(text),
                         literal::LiteralAction::ToggleEnglish(text) => {
                             self.english = !self.english;
@@ -404,8 +451,7 @@ impl Session{
                         self.exact_raw.clear();
                     }
                 }
-                self.literal_choice_idx = None;
-                self.literal_inserted = false;
+                self.injected=0..0;
                 self.digit = false;
                 self.recent_ascii.clear();
                 let f = lit.frame(self.english, self.wide);
@@ -571,6 +617,63 @@ mod tests {
     fn check_session(mut engine: Engine) {
         engine.settings.learning = false;
         engine.settings.fuzzy = false;
+        let mut mixed = engine.session(false).unwrap();
+        for (raw, expected) in [
+            ("jianchaRedisdehuancunpeizhi", "检查Redis的缓存配置"),
+            ("yongPythondiaoyongGitHubAPI", "用Python调用GitHub API"),
+            ("shiyongpythonkaifa", "使用Python开发"),
+            ("jiancha'myVar'dezhi", "检查myVar的值"),
+            ("jiancha'user_id'dezhi", "检查user_id的值"),
+            ("jianchamaxRetryCount", "检查maxRetryCount"),
+            ("jianchaHTTPClient", "检查HTTPClient"),
+            ("zhegeuseStatezhuangtaimeiyougengxin","这个useState状态没有更新"),
+            ("yongPythondiaoyongGitHubjiekou", "用Python调用GitHub接口"),
+            ("woxiangyaoai", "我想要爱"),
+        ] {
+            for c in raw.chars() { mixed.input(Key::Char(c)); }
+            assert_eq!(mixed.frame.choices.first().map(String::as_str), Some(expected), "{raw}: {:?}", mixed.frame.choices);
+            mixed.input(Key::Back);
+            mixed.input(Key::Char(raw.chars().last().unwrap()));
+            assert_eq!(mixed.input(Key::Space).commit, expected);
+            for c in raw.chars() { mixed.input(Key::Char(c)); }
+            assert_eq!(mixed.input(Key::Enter).commit, raw);
+        }
+        for c in "shiyongpythonkaifa".chars() { mixed.input(Key::Char(c)); }
+        assert_eq!(mixed.input(Key::Char('2')).commit, "适用Python开发");
+        for c in "jianchaGitHubjiekou".chars() {mixed.input(Key::Char(c));}
+        let page=mixed.frame.choices.clone();
+        assert_eq!(page[1],"检查GitHub借口");
+        assert_eq!(mixed.input(Key::Next).page,1);
+        assert_eq!(mixed.input(Key::Prev).choices,page);
+        assert_eq!(mixed.input(Key::Pick(1)).commit,"检查GitHub借口");
+        for c in "jiancha'user_id'dezhi".chars() {mixed.input(Key::Char(c));}
+        assert_eq!(mixed.input(Key::Char('1')).commit,"检查user_id的值");
+        for raw in ["jianchaGitHubjiekou","jiancha'user_id'jiekou"] {
+            for c in raw.chars(){mixed.input(Key::Char(c));}
+            let orig=mixed.frame.clone();
+            assert!(orig.mixed_edit);
+            let first=mixed.input(Key::NextTab);
+            assert_eq!(first.choices[0],"检查");
+            assert!(first.commit.is_empty());
+            assert!(mixed.input(Key::Next).page>0);
+            assert_eq!(mixed.input(Key::Prev).choices,first.choices);
+            let second=mixed.input(Key::Space);
+            assert!(second.commit.is_empty());
+            assert_eq!(mixed.input(Key::Back).choices,first.choices);
+            assert_eq!(mixed.input(Key::Esc).choices,orig.choices);
+            mixed.input(Key::NextTab);
+            mixed.input(Key::Space);
+            let mut other=engine.session(false).unwrap();
+            for c in "yongPythonkaifa".chars(){other.input(Key::Char(c));}
+            let i=second.choices.iter().position(|s|s=="接口").unwrap();
+            let done=mixed.input(Key::Pick(i));
+            assert_eq!(done.commit,if raw.contains('_'){"检查user_id接口"}else{"检查GitHub接口"});
+            assert!(done.preedit.is_empty());
+            for c in raw.chars(){mixed.input(Key::Char(c));}
+            mixed.input(Key::NextTab);
+            mixed.input(Key::Space);
+            assert_eq!(mixed.input(Key::Enter).commit,raw);
+        }
 
         // Verify page_size 5, 8, 9 (including page_size == Rime menu size 9)
         for &ps in &[5usize, 8, 9] {

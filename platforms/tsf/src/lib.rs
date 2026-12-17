@@ -166,7 +166,7 @@ fn translate(s:&State,v:usize)->Option<Key>{
     if ctrl{return (v==190&&!sh).then_some(Key::Punctuation)}
     if sh&&v==32{return Some(Key::Width)}
     let active=!s.current.borrow().preedit.is_empty();
-    if s.current.borrow().emoji && v==9 {
+    if v==9 && (s.current.borrow().emoji || s.current.borrow().mixed_edit) {
         return Some(if sh { Key::PrevTab } else { Key::NextTab });
     }
     // Refuse idle numeric keys already in TestKeyDown. Some hosts never forward

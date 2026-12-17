@@ -69,6 +69,7 @@ pub struct Frame {
     pub choices:Vec<String>,pub selected:usize,pub page:usize,pub more:bool,pub english:bool,
     #[serde(default)] pub wide:bool,
     #[serde(default)] pub emoji: bool,
+    #[serde(default,skip_serializing_if="std::ops::Not::not")] pub mixed_edit: bool,
     pub serial:u32
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]

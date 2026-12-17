@@ -94,6 +94,7 @@ pub struct LiteralSession {
     buf: String,
     cursor: usize,
     selected: usize,
+    mixed: Vec<String>,
 }
 
 impl LiteralSession {
@@ -104,6 +105,10 @@ impl LiteralSession {
         top_choice: Option<&str>,
         mut punct: impl FnMut(char) -> String,
     ) -> Option<Self> {
+        if matches!(key, Key::Char('_')) && raw.matches('\'').count()==1
+            && raw.bytes().all(|b|b.is_ascii_alphabetic() || b==b'\'') {
+            return Some(Self::new(LiteralKind::Identifier {fallback_zh:None}, format!("{raw}_")));
+        }
         if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_alphabetic()) {
             return None;
         }
@@ -154,10 +159,18 @@ impl LiteralSession {
             buf,
             cursor,
             selected: 0,
+            mixed:Vec::new(),
         }
     }
 
+    pub fn refresh_mixed(&mut self, decoder: &mut super::mixed::Decoder) {
+        if !matches!(self.kind,LiteralKind::Identifier{..}) || !self.buf.contains('\'') {self.mixed.clear();return}
+        self.mixed=decoder.compose(&self.buf,&[]).map(|(_,v)|v).unwrap_or_default();
+        self.selected=0;
+    }
+
     fn choices(&self) -> Vec<String> {
+        if !self.mixed.is_empty() {return self.mixed.iter().cloned().chain(std::iter::once(self.buf.clone())).collect()}
         let mut out = vec![self.buf.clone()];
         match &self.kind {
             LiteralKind::DrivePending {
@@ -188,6 +201,7 @@ impl LiteralSession {
             english,
             wide,
             emoji: false,
+            mixed_edit: !self.mixed.is_empty(),
             serial: 0,
         }
     }
@@ -253,7 +267,7 @@ impl LiteralSession {
             LiteralKind::Identifier { .. } => {
                 if !self.buf.contains('_')
                     && !self.buf.contains('-')
-                    && self.buf.bytes().all(|b| b.is_ascii_alphabetic())
+                    && self.buf.bytes().all(|b| b.is_ascii_alphabetic() || b==b'\'')
                 {
                     return Some(LiteralAction::RevertToRime(std::mem::take(&mut self.buf)));
                 }
@@ -355,7 +369,11 @@ impl LiteralSession {
                         }
                     }
                     LiteralKind::Identifier { fallback_zh } => {
-                        if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
+                        if !is_numpad && !self.mixed.is_empty() && matches!(c,'1'..='9') {
+                            return self.choices().get(c as usize-'1' as usize).cloned()
+                                .map(LiteralAction::Commit).unwrap_or(LiteralAction::Stay);
+                        }
+                        if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') || (c=='\'' && self.buf.matches('\'').count()==1) {
                             *fallback_zh = None;
                             self.insert_ascii(c);
                             LiteralAction::Stay
