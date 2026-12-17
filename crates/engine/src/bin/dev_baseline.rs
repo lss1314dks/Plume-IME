@@ -240,6 +240,88 @@ fn find_best_candidate(session: &mut Session, rem: &str, keys: &mut usize) -> Op
     None
 }
 
+// Count the entire failed attempt and Esc before retrying the M1 workflow.
+// Non-alphabetic identifiers still need the original M1 token workflow.
+fn run_continuous(
+    session: &mut Session, expected: &str, spec: &str, local: bool, edit: bool,
+) -> (String, bool, bool, usize, usize, usize, usize, u128) {
+    let tokens: Vec<_> = spec.split_ascii_whitespace().collect();
+    let quoted = (local || edit) && tokens.iter().filter(|s| s.contains('_')).count()==1
+        && tokens.iter().all(|s|s.bytes().all(|b|b.is_ascii_alphabetic() || b==b'_'));
+    let raw = if quoted {
+        tokens.iter().map(|s|if s.contains('_'){format!("'{s}'")}else{s.to_string()}).collect::<String>()
+    } else { spec.replace(' ', "") };
+    if !quoted && !raw.bytes().all(|b| b.is_ascii_alphabetic()) {
+        let (actual, _, _, keys, switches, picks, backs, us) =
+            run_mixed_sentence(session, expected, spec);
+        return (actual, false, false, keys, switches, picks, backs, us);
+    }
+    session.reset(false);
+    let start = Instant::now();
+    let mut out = String::new();
+    let mut keys = 0;
+    let mut prefix = None;
+    let last = tokens.last().copied().unwrap_or("");
+    for (i,c) in raw.char_indices() {
+        // Remember a visible complete mixed prefix, not a predicted ideal split.
+        if local && !quoted && i>last.len() && i+last.len()==raw.len()
+            && last.bytes().all(|b|b.is_ascii_lowercase()) && out.is_empty() {
+            prefix=session.frame.choices.iter().find(|v|expected.starts_with(v.as_str())
+                && v.ends_with(|c:char|c.is_ascii_alphabetic()) && !v.is_ascii()).cloned();
+        }
+        feed_char(session, c, &mut out, &mut keys);
+    }
+    let Some(idx) = session.frame.choices.iter().position(|v| v == expected) else {
+        if out.is_empty() && !session.frame.preedit.is_empty() {
+            let mut backs=0;
+            let mut edits=0;
+            if edit && session.frame.mixed_edit {
+                feed_key(session,Key::NextTab,&mut out,&mut keys);
+                let mut rest=expected;
+                // English spans are preserved automatically. Only inspect visible
+                // Chinese choices and pay for every page, pick and cancellation.
+                while session.frame.mixed_edit && !rest.is_empty() && out.is_empty() {
+                    rest=rest.trim_start_matches(|c:char|c.is_ascii());
+                    if rest.is_empty(){break}
+                    let Some((idx,text))=find_best_candidate(session,rest,&mut keys) else {break};
+                    edits+=1;
+                    feed_key(session,Key::Pick(idx),&mut out,&mut keys);
+                    rest=&rest[text.len()..];
+                }
+                if !out.is_empty() {
+                    return (out,false,false,keys,0,edits,0,start.elapsed().as_micros());
+                }
+                feed_key(session,Key::Esc,&mut out,&mut keys);
+            }
+            if let Some(visible)=prefix {
+                for _ in last.bytes() {
+                    feed_key(session,Key::Back,&mut out,&mut keys);
+                    backs+=1;
+                }
+                if let Some(k)=session.frame.choices.iter().position(|v| v==&visible) {
+                    feed_key(session,Key::Pick(k),&mut out,&mut keys);
+                    if out!=visible || !session.frame.preedit.is_empty() {
+                        return (out,false,false,keys,0,1,backs,start.elapsed().as_micros());
+                    }
+                    let (tail,_,_,retry,switches,picks,extra,_) =
+                        run_mixed_sentence(session,&expected[out.len()..],last);
+                    out.push_str(&tail);
+                    return (out,false,false,keys+retry,switches,picks+1,backs+extra,start.elapsed().as_micros());
+                }
+            }
+            feed_key(session, Key::Esc, &mut out, &mut keys);
+            let (actual, _, _, retry, switches, picks, extra, _) =
+                run_mixed_sentence(session, expected, spec);
+            return (actual, false, false, keys + retry, switches, picks+edits, backs+extra, start.elapsed().as_micros());
+        }
+        return (out, false, false, keys, 0, 0, 0, start.elapsed().as_micros());
+    };
+    let key = if idx == 0 { Key::Space } else { Key::Pick(idx) };
+    feed_key(session, key, &mut out, &mut keys);
+    let hit = out == expected;
+    (out, hit, hit && idx == 0, keys, 0, usize::from(idx != 0), 0, start.elapsed().as_micros())
+}
+
 fn run_mixed_sentence(
     session: &mut Session,
     expected: &str,
@@ -704,11 +786,17 @@ fn load_tsv_rows(path: &Path) -> Result<Vec<Vec<String>>> {
 fn main() -> Result<()> {
     let mut profile = Profile::Default;
     let mut literal_on = true;
+    let mut continuous = false;
+    let mut local = false;
+    let mut edit = false;
     let mut out_dir: Option<PathBuf> = None;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--continuous" => continuous = true,
+            "--local" => {local=true;continuous=true;}
+            "--edit" => {edit=true;continuous=true;}
             "--profile" => {
                 profile = match args.next().as_deref() {
                     Some("default") => Profile::Default,
@@ -793,7 +881,8 @@ fn main() -> Result<()> {
         for cols in load_tsv_rows(&bench_dir.join("dev-mixed.tsv"))? {
             ensure!(cols.len() >= 6, "bad dev-mixed row");
             let (actual, direct_match, first_hit, total_keys, manual_switches, selections, backspaces, elapsed_us) =
-                run_mixed_sentence(&mut session, &cols[3], &cols[4]);
+                if continuous { run_continuous(&mut session, &cols[3], &cols[4], local, edit) }
+                else { run_mixed_sentence(&mut session, &cols[3], &cols[4]) };
             results.push(CaseResult {
                 suite: "dev-mixed".into(),
                 id: cols[0].clone(),
