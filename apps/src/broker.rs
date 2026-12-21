@@ -98,14 +98,14 @@ pub fn start(ui:Sender<Display>)->anyhow::Result<()>{
                 let english = tracker.on_focus(pid, &app, false, &e.settings);
                 f.english=english;
                 let mut session=if let Some(cached)=pool.pop(){cached}else{e.session(false)?};
-                session.reset(english);sessions.insert(id,Entry{session,app,touched:Instant::now(),reload_pending:None,pending_english:None});
+                session.reset(english);session.set_app_context(&app);sessions.insert(id,Entry{session,app,touched:Instant::now(),reload_pending:None,pending_english:None});
                 if shown!=0&&shown!=id{let _=ui.try_send(Display::Hide);shown=0;}
             }
             Action::FocusControl(app) => {
                 let english = tracker.on_focus(pid, &app, true, &e.settings);
                 f.english=english;
                 let mut session=if let Some(cached)=pool.pop(){cached}else{e.session(false)?};
-                session.reset(english);sessions.insert(id,Entry{session,app,touched:Instant::now(),reload_pending:None,pending_english:None});
+                session.reset(english);session.set_app_context(&app);sessions.insert(id,Entry{session,app,touched:Instant::now(),reload_pending:None,pending_english:None});
                 if shown!=0&&shown!=id{let _=ui.try_send(Display::Hide);shown=0;}
             }
             Action::Blur|Action::BlurControl|Action::Hide=>{
@@ -114,7 +114,7 @@ pub fn start(ui:Sender<Display>)->anyhow::Result<()>{
                     let within_app = matches!(r.action, Action::BlurControl);
                     tracker.on_blur(pid, within_app);
                     if let Some(mut entry)=sessions.remove(&id) && entry.reload_pending.is_none() && pool.len()<6{
-                        entry.session.reset(false);pool.push(entry.session);
+                        entry.session.reset(false);entry.session.set_app_context("");pool.push(entry.session);
                     }
                 }
             }

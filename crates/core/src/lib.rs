@@ -5,6 +5,7 @@ pub mod dictionaries;
 pub mod ipc;mod peer;
 pub mod mixed_learning;
 pub mod packs;
+pub mod templates;
 pub use app_rules::{
     AppLanguageMode, AppLanguageRule, AppModeTracker, app_basename, effective_app_mode,
     match_app_rule, normalize_app_key, sanitize_app_rules,
@@ -16,6 +17,12 @@ pub use mixed_learning::{
 };
 pub use packs::{
     DomainPacks, PackId, PackInfo, PackPriority, PackTerm, all_pack_infos, lookup_pack_term,
+};
+pub use templates::{
+    ExpandedTemplate, MAX_CLIPBOARD_BYTES, MAX_PHRASE_BYTES, TemplateNow, decode_phrase_body,
+    encode_phrase_body, expand_template_with, has_template_features, is_slash_code,
+    is_terminal_app, is_valid_phrase_code, normalize_template_body, parse_phrase_entry,
+    preview_template, read_system_clipboard, uses_clipboard,
 };
 
 pub fn parse_phrase(line: &str) -> Option<(&str, &str)> {
@@ -43,12 +50,13 @@ pub struct Settings {
     pub app_rules: Vec<AppLanguageRule>,
     pub domain_packs: DomainPacks,
     pub mixed_learning: bool,
+    pub slash_templates: bool,
 }
 impl Default for Settings {
     fn default()->Self{Self{remember:true,chinese_punctuation:true,fuzzy:false,learning:true,page:5,font:16,theme:Theme::System,
         fuzzy_retroflex:true, fuzzy_nasals:true, fuzzy_n_l:true, emoji_picker: true, emoji_history: true,
         literal_protection: true, app_rules: Vec::new(), domain_packs: DomainPacks::default(),
-        mixed_learning: true}}
+        mixed_learning: true, slash_templates: true}}
 }
 impl Settings {
     // Old settings with just fuzzy=true enable all three groups.
@@ -83,6 +91,7 @@ pub struct Frame {
     #[serde(default)] pub wide:bool,
     #[serde(default)] pub emoji: bool,
     #[serde(default,skip_serializing_if="std::ops::Not::not")] pub mixed_edit: bool,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub commit_caret: Option<i32>,
     pub serial:u32
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
@@ -93,6 +102,8 @@ pub enum Key {
     Numpad(char),
     // Idle slash immediately following an IPv4 address or IPv4:port in the host editor.
     LiteralSlash,
+    // Idle slash immediately following an ASCII path/identifier character in the host editor.
+    PathSlash,
     PickEmoji(u16),
     EmojiTab(u8),
     NextTab,
@@ -247,6 +258,7 @@ mod tests{
         assert!(!s_off.emoji_picker && !s_off.literal_protection);
         let f: Frame = serde_json::from_str(r#"{"eaten":true,"commit":"","preedit":":","caret":1,"choices":[],"selected":0,"page":0,"more":false,"english":false,"serial":1}"#).unwrap();
         assert!(!f.emoji);
+        assert_eq!(f.commit_caret, None);
     }
     #[test] fn legacy_settings_upgrade_and_ipv4_detection() {
         let legacy: Settings = toml::from_str(
@@ -260,6 +272,7 @@ mod tests{
         assert!(legacy.app_rules.is_empty());
         assert_eq!(legacy.domain_packs, DomainPacks::default());
         assert!(legacy.mixed_learning);
+        assert!(legacy.slash_templates);
 
         assert!(is_ipv4_or_port("127.0.0.1"));
         assert!(is_ipv4_or_port("127.0.0.1:8080"));

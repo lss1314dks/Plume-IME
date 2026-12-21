@@ -192,6 +192,8 @@ mod tests {
             r#"{"type":"openLearningLocation"}"#,
             r#"{"type":"loadPhrases"}"#,
             r#"{"type":"savePhrases","items":[{"code":"dz","text":"地址"}]}"#,
+            r#"{"type":"savePhrases","items":[{"code":"/bug","text":"问题：{{cursor}}\n日期：{{date}}"}]}"#,
+            r#"{"type":"saveSettings","settings":{"remember":true,"chinese_punctuation":true,"fuzzy":false,"learning":true,"page":5,"font":16,"theme":"Dark","fuzzy_retroflex":true,"fuzzy_nasals":true,"fuzzy_n_l":true,"emoji_picker":true,"emoji_history":true,"literal_protection":true,"app_rules":[],"domain_packs":{"ai":true,"frontend":false,"backend":true,"database":false,"cli":true},"mixed_learning":false,"slash_templates":false}}"#,
             r#"{"type":"openPhrasesExternal"}"#,
             r#"{"type":"loadBooks"}"#,
             r#"{"type":"importBooks"}"#,

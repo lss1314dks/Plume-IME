@@ -6,6 +6,7 @@ mod emoji_aliases;
 mod learning;
 mod literal;
 mod mixed;
+mod templates;
 pub use emoji::{configure_emoji_history, emoji_history_dirty, flush_emoji_history};
 pub use learning::{
     configure_mixed_learning, flush_mixed_learning, mixed_learning_dirty, reload_mixed_learning,
@@ -42,9 +43,18 @@ struct Runtime {
 }
 struct Shutdown;
 impl Drop for Shutdown{fn drop(&mut self){unsafe{sy_stop()}}}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WordEntry {
+    text: String,
+    is_template: bool,
+}
+
 // Prepared without a Runtime or Rime handles, so indexing can run on a pipe
 // worker. Sessions share the finished, immutable snapshot on the broker thread.
-pub struct WordIndex(HashMap<String,Vec<String>>);
+pub struct WordIndex {
+    words: HashMap<String, Vec<WordEntry>>,
+    slash_templates: Vec<templates::SlashTemplate>,
+}
 impl WordIndex {
     pub fn load() -> std::io::Result<Self> {
         let phrases = match fs::read_to_string(home().join("phrases.tsv")) {
@@ -56,24 +66,58 @@ impl WordIndex {
     }
 
     fn build(phrases: &str, sources: Vec<(std::path::PathBuf, dictionaries::Dictionary)>) -> Self {
-        let mut words = HashMap::new();
-        for line in include_str!("../../../resources/technical.tsv").lines().chain(phrases.lines()) {
+        let mut words: HashMap<String, Vec<WordEntry>> = HashMap::new();
+        let mut slash_map: HashMap<String, String> = HashMap::new();
+        for line in include_str!("../../../resources/technical.tsv").lines() {
             if let Some((a, b)) = parse_phrase(line) {
-                words.insert(a.to_string(), vec![b.to_string()]);
+                words.insert(
+                    a.to_string(),
+                    vec![WordEntry {
+                        text: b.to_string(),
+                        is_template: false,
+                    }],
+                );
             }
         }
+        for line in phrases.lines() {
+            if let Some((code, body)) = parse_phrase_entry(line) {
+                if is_slash_code(&code) {
+                    slash_map.insert(code, body);
+                } else {
+                    let is_template = has_template_features(&body);
+                    words.insert(
+                        code,
+                        vec![WordEntry {
+                            text: body,
+                            is_template,
+                        }],
+                    );
+                }
+            }
+        }
+        let mut slash_templates: Vec<templates::SlashTemplate> = slash_map
+            .into_iter()
+            .map(|(code, text)| templates::SlashTemplate { code, text })
+            .collect();
+        slash_templates.sort_by(|a, b| a.code.cmp(&b.code));
         // Explicit short codes take precedence. Deduplicate across sources without cloning every entry twice.
         let extra_entries: usize = sources.iter().map(|(_, s)| s.entries.len()).sum();
         words.reserve(extra_entries);
         for (_, source) in sources {
             for (key, value) in source.entries {
                 let list = words.entry(key).or_default();
-                if !list.iter().any(|existing| existing == &value) {
-                    list.push(value);
+                if !list.iter().any(|existing| existing.text == value) {
+                    list.push(WordEntry {
+                        text: value,
+                        is_template: false,
+                    });
                 }
             }
         }
-        Self(words)
+        Self {
+            words,
+            slash_templates,
+        }
     }
 }
 
@@ -87,6 +131,7 @@ fn session_changed(a: &Settings, b: &Settings) -> bool {
         || a.literal_protection != b.literal_protection
         || a.domain_packs != b.domain_packs
         || a.mixed_learning != b.mixed_learning
+        || a.slash_templates != b.slash_templates
 }
 
 pub struct Engine {rt:Rc<Runtime>,pub settings:Settings,words:Rc<WordIndex>}
@@ -148,6 +193,7 @@ impl Engine{
         Ok(Session{_rt:self.rt.clone(),id,exact,schema:schema(cfg),exact_raw:String::new(),promoted:0,words:self.words.clone(),page_size:cfg.page,english,punct_default:cfg.chinese_punctuation,wide:false,
             chinese:cfg.chinese_punctuation,emoji_enabled:cfg.emoji_picker,emoji:emoji::EmojiSession::default(),
             literal_enabled:cfg.literal_protection,domain_packs:cfg.domain_packs,mixed_learning:cfg.mixed_learning,
+            slash_templates:cfg.slash_templates,in_terminal:false,slash:templates::SlashSession::default(),
             literal:None,edit:None,injected:0..0,recent_ascii:String::new(),
             frame:Frame{english,..Default::default()},prefix:0,digit:false,quote:[false;2]})
     }
@@ -156,6 +202,7 @@ pub struct Session {
     _rt:Rc<Runtime>, id:usize, exact:usize, exact_raw:String, promoted:usize, page_size:usize, schema:(u8,bool), words:Rc<WordIndex>,
     punct_default:bool, english:bool,wide:bool,chinese:bool,emoji_enabled:bool,emoji:emoji::EmojiSession,
     literal_enabled:bool,domain_packs:DomainPacks,mixed_learning:bool,
+    slash_templates:bool,in_terminal:bool,slash:templates::SlashSession,
     literal:Option<literal::LiteralSession>,edit:Option<mixed::Edit>,injected:std::ops::Range<usize>,recent_ascii:String,
     prefix:usize,digit:bool,quote:[bool;2],pub frame:Frame
 }
@@ -181,6 +228,7 @@ impl SessionUpdate {
         s.literal_enabled = self.cfg.literal_protection;
         s.domain_packs = self.cfg.domain_packs;
         s.mixed_learning = self.cfg.mixed_learning;
+        s.slash_templates = self.cfg.slash_templates;
         if s.punct_default != self.cfg.chinese_punctuation {
             s.punct_default = self.cfg.chinese_punctuation;
             s.chinese = s.punct_default;
@@ -192,7 +240,11 @@ impl Drop for Session{fn drop(&mut self){unsafe{
     if self.exact!=0 {sy_free(self.exact);}
 }}}
 impl Session{
-    pub fn reset(&mut self,english:bool){self.english=english;self.chinese=self.punct_default;self.wide=false;self.digit=false;self.quote=[false;2];self.emoji.close();self.literal=None;self.injected=0..0;self.recent_ascii.clear();self.frame=self.finish(String::new());}
+    pub fn reset(&mut self,english:bool){self.english=english;self.chinese=self.punct_default;self.wide=false;self.digit=false;self.quote=[false;2];self.emoji.close();self.slash.close();self.literal=None;self.injected=0..0;self.recent_ascii.clear();self.frame=self.finish(String::new());}
+    pub fn set_app_context(&mut self, app: &str) {
+        self.in_terminal = is_terminal_app(app);
+    }
+    pub fn in_terminal(&self) -> bool { self.in_terminal }
     pub fn set_english(&mut self, english: bool) {
         debug_assert!(self.frame.preedit.is_empty());
         self.english = english;
@@ -251,7 +303,7 @@ impl Session{
             unsafe{sy_clear(self.exact);}
             self.exact_raw.clear();
         }
-        let words=self.words.0.get(raw.as_str()).map(Vec::as_slice).unwrap_or_default();
+        let words=self.words.words.get(raw.as_str()).map(Vec::as_slice).unwrap_or_default();
         if page==0 {
             self.prefix=words.len();
             self.injected=0..0;
@@ -260,11 +312,14 @@ impl Session{
         let offset=(page*self.page_size).saturating_sub(lit_shift);
         let start=offset.saturating_sub(self.prefix);
         unsafe{sy_snapshot(self.id,start as i32,self.page_size as i32+1,std::ptr::from_mut(&mut f).cast(),receive)}
-        if page==0 && self.prefix==1 && f.choices.first()==words.first(){
+        if page==0 && self.prefix==1 && words.first().is_some_and(|w| !w.is_template && f.choices.first().map(String::as_str)==Some(w.text.as_str())){
             self.prefix=0;
         }
         if offset<self.prefix {
-            f.choices.splice(0..0,words[offset..].iter().take(self.page_size+1).cloned());
+            let now=TemplateNow::local();
+            f.choices.splice(0..0,words[offset..].iter().take(self.page_size+1).map(|w|{
+                if w.is_template { preview_template(&w.text, now, 36) } else { w.text.clone() }
+            }));
         }
         f.more=f.more || f.choices.len()>self.page_size;
         f.choices.truncate(self.page_size);
@@ -350,7 +405,7 @@ impl Session{
         f.selected=f.selected.min(f.choices.len().saturating_sub(1));
         f
     }
-    fn choose(&mut self,k:usize)->Frame{
+    fn choose_with_env<C: FnOnce() -> Option<String>>(&mut self,k:usize,now:TemplateNow,read_clipboard:C)->Frame{
         if k>=self.frame.choices.len(){return self.frame.clone();}
         let raw_before=self.raw();
         if self.frame.page==0 && self.injected.contains(&k) {
@@ -367,7 +422,16 @@ impl Session{
         };
         let lit_shift=if self.frame.page>0 {self.injected.len()} else {0};
         let pos=(self.frame.page*self.page_size).saturating_sub(lit_shift)+original;
-        if pos<self.prefix {return self.finish(self.frame.choices[k].clone());}
+        if pos<self.prefix {
+            if let Some(entry)=self.words.words.get(raw_before.as_str()).and_then(|v|v.get(pos)){
+                if entry.is_template {
+                    let expanded=expand_template_with(&entry.text,now,read_clipboard);
+                    return self.finish_with_caret(expanded.text,expanded.caret);
+                }
+                return self.finish(entry.text.clone());
+            }
+            return self.finish(self.frame.choices[k].clone());
+        }
         unsafe{sy_pick(self.id,(pos-self.prefix) as i32);}
         let f=self.snapshot(0,0);
         if self.mixed_learning && f.preedit.is_empty() && !f.commit.is_empty() {
@@ -376,8 +440,12 @@ impl Session{
         f
     }
     fn finish(&mut self,text:String)->Frame{
+        self.finish_with_caret(text,None)
+    }
+    fn finish_with_caret(&mut self,text:String,commit_caret:Option<i32>)->Frame{
         self.edit=None;
         self.literal=None;
+        self.slash.close();
         self.injected=0..0;
         unsafe{
             sy_clear(self.id);
@@ -386,7 +454,7 @@ impl Session{
                 self.exact_raw.clear();
             }
         }
-        Frame{eaten:true,english:self.english,commit:text,..Default::default()}
+        Frame{eaten:true,english:self.english,commit:text,commit_caret,..Default::default()}
     }
     fn track_recent_ascii(&mut self, ch: Option<char>) {
         match ch {
@@ -403,8 +471,12 @@ impl Session{
         punct_char(self.chinese,self.wide,self.digit,&mut self.quote,c)
     }
     pub fn input(&mut self,key:Key)->Frame{
+        self.input_with_env(key,TemplateNow::local(),read_system_clipboard)
+    }
+    pub fn input_with_env<C: FnOnce() -> Option<String>>(&mut self,key:Key,now:TemplateNow,read_clipboard:C)->Frame{
         use Key::*;
         self.frame.commit.clear();
+        self.frame.commit_caret=None;
         if let Some(mut edit)=self.edit.take(){
             if matches!(key,Enter|Shift) {
                 if matches!(key,Shift){self.english=!self.english;}
@@ -455,6 +527,44 @@ impl Session{
                         emoji::EmojiAction::ToggleEnglish(text) => {
                             self.english = !self.english;
                             self.finish(text)
+                        }
+                    }
+                }
+            };
+            self.digit = false;
+            let mut f = f;
+            f.english = self.english;
+            f.wide = self.wide;
+            self.frame = f.clone();
+            return f;
+        }
+        if self.slash.is_active() {
+            self.recent_ascii.clear();
+            let f = match key {
+                Width | Punctuation => {
+                    if matches!(key, Width) { self.wide = !self.wide } else { self.chinese = !self.chinese }
+                    self.slash.frame(&self.words.slash_templates, self.page_size, self.english, self.wide, now)
+                }
+                _ => {
+                    let (chinese, wide, digit, quote) = (self.chinese, self.wide, self.digit, &mut self.quote);
+                    match self.slash.handle(key, &self.words.slash_templates, self.page_size, now, |c| punct_char(chinese, wide, digit, quote, c), read_clipboard) {
+                        templates::SlashAction::Stay => {
+                            self.slash.frame(&self.words.slash_templates, self.page_size, self.english, self.wide, now)
+                        }
+                        templates::SlashAction::Commit { text, caret } => self.finish_with_caret(text, caret),
+                        templates::SlashAction::ToggleEnglish(text) => {
+                            self.english = !self.english;
+                            self.finish(text)
+                        }
+                        templates::SlashAction::EnterLiteralPath(buf) => {
+                            if self.literal_enabled {
+                                let lit = literal::LiteralSession::enter_path(buf);
+                                let f = lit.frame(self.english, self.wide);
+                                self.literal = Some(lit);
+                                f
+                            } else {
+                                self.finish(buf)
+                            }
                         }
                     }
                 }
@@ -555,11 +665,16 @@ impl Session{
                 f
             }
             LiteralSlash => self.finish("/".into()),
+            PathSlash => self.finish("/".into()),
             Char('/') if !active && self.literal_enabled && ends_with_ipv4_or_port(&self.recent_ascii) => {
                 let lit = literal::LiteralSession::enter_ip_slash();
                 let f = lit.frame(self.english, self.wide);
                 self.literal = Some(lit);
                 f
+            }
+            Char('/') if !active && self.slash_templates && !self.in_terminal && !self.words.slash_templates.is_empty() && !self.digit && self.recent_ascii.is_empty() => {
+                self.slash.open();
+                self.slash.frame(&self.words.slash_templates, self.page_size, self.english, self.wide, now)
             }
             Char(':') if !active && !self.digit && self.emoji_enabled => {
                 self.emoji.open();
@@ -575,10 +690,10 @@ impl Session{
                 let raw=self.raw();
                 if self.mixed_learning {learning::record(&raw,&raw);}
                 self.finish(raw)
-            }else{self.choose(s)},
+            }else{self.choose_with_env(s,now,read_clipboard)},
             Space=>self.finish(if self.wide{"　"}else{" "}.into()),
-            Pick(k) if active=>self.choose(k),
-            Char('1'..='9') if active=>{let Char(c)=key else{unreachable!()};self.choose(c as usize-49)}
+            Pick(k) if active=>self.choose_with_env(k,now,read_clipboard),
+            Char('1'..='9') if active=>{let Char(c)=key else{unreachable!()};self.choose_with_env(c as usize-49,now,read_clipboard)}
             Next|Char('=') if active=>if self.frame.more{self.snapshot(p+1,0)}else{self.frame.clone()},
             Prev|Char('-') if active=>if p>0{self.snapshot(p-1,0)}else{let mut f=self.frame.clone();f.selected=0;f.eaten=true;f},
             Up if active=>if s==0&&p>0{self.snapshot(p-1,self.page_size-1)}else{let mut f=self.frame.clone();f.selected=s.saturating_sub(1).min(f.choices.len().saturating_sub(1));f.eaten=true;f},
@@ -595,7 +710,7 @@ impl Session{
                 let suffix=if matches!(key,Numpad(_)){c.to_string()}else{self.punct(c)};
                 let mut text=String::new();
                 if active{
-                    let selected=self.choose(s);text=selected.commit;
+                    let selected=self.choose_with_env(s,now,read_clipboard);text=selected.commit;
                     if text.is_empty(){text=self.raw();}
                     else if !selected.preedit.is_empty(){text.push_str(&selected.preedit);}
                 }
@@ -668,6 +783,7 @@ mod tests {
             Settings { literal_protection: false, ..cfg.clone() },
             Settings { domain_packs: DomainPacks { ai: true, ..DomainPacks::default() }, ..cfg.clone() },
             Settings { mixed_learning: false, ..cfg.clone() },
+            Settings { slash_templates: false, ..cfg.clone() },
         ] {
             assert!(session_changed(&old, &change));
             assert_eq!(schema(&old), schema(&change));
@@ -683,8 +799,11 @@ mod tests {
             entries: vec![("abc".into(), "短语".into()), ("abc".into(), "额外".into())],
             ..Default::default()
         });
-        let index = WordIndex::build("abc 短语", vec![source(), source()]);
-        assert_eq!(index.0["abc"], ["短语", "额外"]);
+        let index = WordIndex::build("abc 短语\n/bug\tml:第一行\\n第二行", vec![source(), source()]);
+        assert_eq!(index.words["abc"].iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["短语", "额外"]);
+        assert_eq!(index.slash_templates.len(), 1);
+        assert_eq!(index.slash_templates[0].code, "/bug");
+        assert_eq!(index.slash_templates[0].text, "第一行\n第二行");
     }
 
     #[test]
@@ -1081,6 +1200,101 @@ mod tests {
 
         // Existing custom phrases file must stay byte-identical
         assert_eq!(fs::read(&phrases_file).unwrap(), phrases_before);
+
+        // M3.2 Multi-line templates, variables, lazy clipboard, and safe slash triggering
+        let tpl_phrases = [
+            "addr\tml:收件人：张三\\n地址：上海市",
+            "/bug\tml:问题：{{cursor}}\\n日期：{{date}}\\n时间：{{datetime}}",
+            "/clip\tml:引用：\\n{{clipboard}}\\n结束",
+            "/static\tml:第一行\\n第二行",
+            "/help2\t自定义帮助说明",
+        ].join("\r\n");
+        let tpl_index = WordIndex::build(&tpl_phrases, Vec::new());
+        let mut tpl_settings = engine.settings.clone();
+        tpl_settings.slash_templates = true;
+        tpl_settings.mixed_learning = true;
+        let tpl_engine = engine.reconfigured(tpl_settings, Some(tpl_index));
+        let fixed_now = TemplateNow { year: 2026, month: 12, day: 21, hour: 14, minute: 30 };
+        let mut s_tpl = tpl_engine.session(false).unwrap();
+        let clip_calls = std::cell::Cell::new(0usize);
+
+        // 1. Plain alphabetic multi-line phrase: single-line preview, full commit on Space
+        for c in "addr".chars() { s_tpl.input_with_env(Key::Char(c), fixed_now, || None); }
+        let addr_prev = s_tpl.frame.choices[0].clone();
+        assert!(addr_prev.contains('↵') && !addr_prev.contains('\n'), "unexpected preview: {addr_prev}");
+        let addr_done = s_tpl.input_with_env(Key::Space, fixed_now, || { clip_calls.set(clip_calls.get() + 1); Some("NO".into()) });
+        assert_eq!(addr_done.commit, "收件人：张三\n地址：上海市");
+        assert_eq!(addr_done.commit_caret, None);
+        assert_eq!(clip_calls.get(), 0);
+
+        // 2. Slash template preview, {{date}}/{{datetime}}/{{cursor}} expansion, Enter literal, Esc cancel
+        for c in "/bug".chars() {
+            s_tpl.input_with_env(Key::Char(c), fixed_now, || { clip_calls.set(clip_calls.get() + 1); Some("NO".into()) });
+        }
+        assert_eq!(s_tpl.frame.choices.len(), 1);
+        assert!(s_tpl.frame.choices[0].contains("/bug · 问题：│ ↵ 日期：2026-12-21"));
+        assert_eq!(clip_calls.get(), 0);
+        // Enter MUST commit literal /bug without expanding
+        assert_eq!(s_tpl.input_with_env(Key::Enter, fixed_now, || None).commit, "/bug");
+        // Esc cancels
+        for c in "/bug".chars() { s_tpl.input_with_env(Key::Char(c), fixed_now, || None); }
+        assert!(s_tpl.input_with_env(Key::Esc, fixed_now, || None).commit.is_empty());
+        // Space confirms expansion with exact UTF-16 caret position
+        for c in "/bug".chars() { s_tpl.input_with_env(Key::Char(c), fixed_now, || None); }
+        let bug_done = s_tpl.input_with_env(Key::Space, fixed_now, || { clip_calls.set(clip_calls.get() + 1); Some("NO".into()) });
+        assert_eq!(bug_done.commit, "问题：\n日期：2026-12-21\n时间：2026-12-21 14:30");
+        assert_eq!(bug_done.commit_caret, Some("问题：".encode_utf16().count() as i32));
+        assert_eq!(clip_calls.get(), 0);
+
+        // 3. Explicit clipboard variable: NEVER read during preview, read ONLY on confirm
+        for c in "/clip".chars() {
+            s_tpl.input_with_env(Key::Char(c), fixed_now, || { clip_calls.set(clip_calls.get() + 1); Some("CLIP_DATA".into()) });
+        }
+        assert!(s_tpl.frame.choices[0].contains("[剪贴板]"));
+        assert_eq!(clip_calls.get(), 0, "clipboard must not be read while previewing");
+        let clip_done = s_tpl.input_with_env(Key::Space, fixed_now, || { clip_calls.set(clip_calls.get() + 1); Some("CLIP_DATA".into()) });
+        assert_eq!(clip_calls.get(), 1);
+        assert_eq!(clip_done.commit, "引用：\nCLIP_DATA\n结束");
+
+        // 4. Bare '/' + Space commits '/ ', '//' commits '//', unknown '/help' hides popup & passes through
+        s_tpl.input_with_env(Key::Char('/'), fixed_now, || None);
+        assert_eq!(s_tpl.input_with_env(Key::Space, fixed_now, || None).commit, "/ ");
+        s_tpl.input_with_env(Key::Char('/'), fixed_now, || None);
+        assert_eq!(s_tpl.input_with_env(Key::Char('/'), fixed_now, || None).commit, "//");
+        for c in "/help".chars() { s_tpl.input_with_env(Key::Char(c), fixed_now, || None); }
+        // '/help2' matches prefix; '/helpx' has zero matches
+        s_tpl.input_with_env(Key::Char('x'), fixed_now, || None);
+        assert!(s_tpl.frame.choices.is_empty());
+        assert_eq!(s_tpl.input_with_env(Key::Space, fixed_now, || None).commit, "/helpx ");
+
+        // 5. Path context '/usr/local/bin' enters literal path protection and never expands
+        assert_eq!(type_all(&mut s_tpl, "/usr/local/bin", Some(Key::Enter)), "/usr/local/bin");
+        assert_eq!(s_tpl.input_with_env(Key::PathSlash, fixed_now, || None).commit, "/");
+
+        // 6. Terminal apps suppress slash template triggering completely
+        s_tpl.set_app_context(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+        assert!(s_tpl.in_terminal());
+        let term_f = s_tpl.input_with_env(Key::Char('/'), fixed_now, || None);
+        assert_eq!(term_f.commit, "/");
+        assert!(term_f.preedit.is_empty());
+        s_tpl.set_app_context(r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal\WindowsTerminal.exe");
+        assert_eq!(s_tpl.input_with_env(Key::Char('/'), fixed_now, || None).commit, "/");
+        s_tpl.set_app_context(r"C:\Windows\notepad.exe");
+        assert!(!s_tpl.in_terminal());
+
+        // 7. Turning slash_templates OFF disables '/' trigger
+        let mut off_settings = tpl_engine.settings.clone();
+        off_settings.slash_templates = false;
+        let off_engine = tpl_engine.reconfigured(off_settings, None);
+        let mut s_no_slash = off_engine.session(false).unwrap();
+        let off_f = s_no_slash.input_with_env(Key::Char('/'), fixed_now, || None);
+        assert_eq!(off_f.commit, "/");
+        assert!(off_f.preedit.is_empty());
+
+        // 8. Template confirmations must NOT pollute mixed_learning
+        flush_mixed_learning();
+        let learned_after_tpl = load_mixed_learning_from(&mixed_learning_path());
+        assert!(!learned_after_tpl.iter().any(|e| e.key.contains("bug") || e.key.contains("addr") || e.text.contains("CLIP_DATA")));
     }
 }
 

@@ -152,6 +152,10 @@ impl LiteralSession {
         Self::new(LiteralKind::HostPort { from_slash: true }, "/".to_owned())
     }
 
+    pub fn enter_path(buf: String) -> Self {
+        Self::new(LiteralKind::Url, buf)
+    }
+
     fn new(kind: LiteralKind, buf: String) -> Self {
         let cursor = buf.len();
         Self {
@@ -210,6 +214,7 @@ impl LiteralSession {
             wide,
             emoji: false,
             mixed_edit: !self.mixed.is_empty(),
+            commit_caret: None,
             serial: 0,
         }
     }
@@ -407,7 +412,7 @@ impl LiteralSession {
                     }
                 }
             }
-            LiteralSlash => {
+            LiteralSlash | PathSlash => {
                 self.insert_ascii('/');
                 LiteralAction::Stay
             }

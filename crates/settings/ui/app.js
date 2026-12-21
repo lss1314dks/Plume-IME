@@ -17,6 +17,7 @@ const DEFAULT_SETTINGS = {
   app_rules: [],
   domain_packs: { ai: false, frontend: false, backend: false, database: false, cli: false },
   mixed_learning: true,
+  slash_templates: true,
 };
 
 const DEFAULT_PACK_STATS = [
@@ -88,6 +89,10 @@ const HELP = [
   {
     title: '专业领域词包',
     body: '按领域独立启停：AI 与大模型、前端开发、后端与云原生、数据库与存储、命令行与运维。默认全部关闭以保持既有排序基线；短词和易与拼音冲突的缩写仅作为备选候选，绝不抢占中文首选。停用后立即恢复原排序基线。',
+  },
+  {
+    title: '斜杠模板触发',
+    body: '中文模式下输入 / 仅匹配你配置过的 /模板简码，并在候选栏显示单行预览。按空格、数字或点击才会确认展开；按回车保留原样 /文本，按 Esc 取消。终端应用（如 Windows Terminal、PowerShell、cmd）和路径上下文自动停用斜杠展开；含 {{clipboard}} 的模板仅在确认插入时读取剪贴板。',
   },
 ];
 
@@ -627,10 +632,17 @@ function buildPageHtml(pageIndex) {
             ${switchHtml('sw-mixed-learning', cfg.mixed_learning, '混输组合与大小写学习')}
           </div>
         </div>
+        <div class="row row-interactive has-sub" data-toggle="slash_templates">
+          <div class="row-main">
+            <div class="row-title-line"><span class="row-title">斜杠模板触发</span>${helpBtnHtml(10, '斜杠模板触发')}</div>
+            <div class="row-sub">输入 / 仅匹配自定义模板并预览，空格或点击确认展开；终端与路径中自动停用</div>
+          </div>
+          <div class="row-end">${switchHtml('sw-slash-templates', cfg.slash_templates, '斜杠模板触发')}</div>
+        </div>
         <div class="row row-interactive has-sub" id="row-phrases">
           <div class="row-main">
-            <div class="row-title-line"><span class="row-title">自定义短语</span></div>
-            <div class="row-sub">输入简码，快速打出常用内容</div>
+            <div class="row-title-line"><span class="row-title">自定义短语与模板</span></div>
+            <div class="row-sub">输入简码或 /模板，支持多行内容、日期/光标/剪贴板变量与候选预览</div>
           </div>
           <div class="row-end">
             <span class="nav-value"><span id="home-phrases-count">${appState.phrasesCount} 条</span>${SVG.chevronRight}</span>
@@ -793,6 +805,7 @@ function syncActivePageInPlace() {
     setSwitchVisual('sw-emoji-history', cfg.emoji_history);
     setSwitchVisual('sw-learning', cfg.learning);
     setSwitchVisual('sw-mixed-learning', cfg.mixed_learning);
+    setSwitchVisual('sw-slash-templates', cfg.slash_templates);
     const mlBtn = $('btn-manage-mixed-learning');
     if (mlBtn) mlBtn.textContent = `管理（${appState.mixedLearningCount} 条）`;
     const rulesEl = $('home-app-rules-count');
@@ -1036,7 +1049,65 @@ function openBookDetailsModal(index) {
   );
 }
 
-// Custom Phrases Modal Editor
+// Custom Phrases & Templates Modal Editor
+const MAX_PHRASE_BYTES = 4096;
+const TEMPLATE_VARS = [
+  { token: '{{date}}', label: '日期' },
+  { token: '{{datetime}}', label: '日期时间' },
+  { token: '{{cursor}}', label: '光标位置' },
+  { token: '{{clipboard}}', label: '剪贴板' },
+];
+
+function isValidPhraseCode(code) {
+  if (/^[A-Za-z]+$/.test(code) && utf8Bytes(code) <= 180) return true;
+  if (/^\/[A-Za-z][A-Za-z0-9_-]*$/.test(code) && utf8Bytes(code) <= 64) return true;
+  return false;
+}
+
+function normalizeTemplateText(raw) {
+  return String(raw ?? '').replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+}
+
+function normalizePhraseItem(item) {
+  const norm = normalizeTemplateText(item.text);
+  const text = norm.includes('\n') ? norm.replace(/\n+$/, '') : norm.trim();
+  return { code: String(item.code ?? '').trim(), text };
+}
+
+function formatLocalNow() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const year = String(d.getFullYear());
+  const date = `${year}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return { year, date, time, datetime: `${date} ${time}` };
+}
+
+// Never reads OS clipboard; uses a static [剪贴板] placeholder in preview.
+function expandTemplatePreview(raw) {
+  const now = formatLocalNow();
+  return normalizeTemplateText(raw)
+    .replaceAll('{{date}}', now.date)
+    .replaceAll('{{time}}', now.time)
+    .replaceAll('{{datetime}}', now.datetime)
+    .replaceAll('{{year}}', now.year)
+    .replaceAll('{{clipboard}}', '[剪贴板]')
+    .replace('{{cursor}}', '│')
+    .replaceAll('{{cursor}}', '');
+}
+
+function singleLineTemplatePreview(code, raw, maxChars = 28) {
+  const expanded = expandTemplatePreview(raw);
+  const single = expanded
+    .split('\n')
+    .map((line) => line.trim())
+    .join(' ↵ ')
+    .trim();
+  const clipped = single.length > maxChars ? `${single.slice(0, maxChars - 1)}…` : single;
+  const c = (code || '').trim();
+  return c ? `${c} · ${clipped}` : clipped;
+}
+
 function validatePhraseRows(items) {
   const conflictSet = new Set();
   const invalidCodeSet = new Set();
@@ -1045,27 +1116,28 @@ function validatePhraseRows(items) {
   let firstError = '';
 
   for (let i = 0; i < items.length; i++) {
-    const code = items[i].code.trim();
-    const text = items[i].text.trim();
-    if (!code && !text) continue;
+    const { code, text } = normalizePhraseItem(items[i]);
+    if (!code && !text.trim()) continue;
 
     if (!code) {
       invalidCodeSet.add(i);
-      if (!firstError) firstError = `第 ${i + 1} 行：请填写字母简码。`;
+      if (!firstError) firstError = `第 ${i + 1} 行：请填写字母简码或 /模板简码。`;
       continue;
     }
-    if (!/^[A-Za-z]+$/.test(code) || utf8Bytes(code) > 180) {
+    if (!isValidPhraseCode(code)) {
       invalidCodeSet.add(i);
-      if (!firstError) firstError = `第 ${i + 1} 行：简码仅允许英文字母且不超过 180 字节。`;
+      if (!firstError) {
+        firstError = `第 ${i + 1} 行：简码仅支持英文字母（≤180 字节）或 /开头的模板码（如 /bug，≤64 字节）。`;
+      }
     }
-    if (!text) {
+    if (!text.trim()) {
       invalidTextSet.add(i);
-      if (!firstError) firstError = `第 ${i + 1} 行：请填写短语内容。`;
-    } else if (utf8Bytes(text) >= 512 || /[\r\n\0]/.test(text)) {
+      if (!firstError) firstError = `第 ${i + 1} 行：请填写短语或模板内容。`;
+    } else if (utf8Bytes(text) >= MAX_PHRASE_BYTES || text.includes('\0')) {
       invalidTextSet.add(i);
-      if (!firstError) firstError = `第 ${i + 1} 行：短语内容须小于 512 字节且不含换行。`;
+      if (!firstError) firstError = `第 ${i + 1} 行：内容须小于 ${MAX_PHRASE_BYTES} 字节且不含空字符。`;
     }
-    if (/^[A-Za-z]+$/.test(code)) {
+    if (isValidPhraseCode(code)) {
       if (seen.has(code)) {
         const firstIdx = seen.get(code);
         conflictSet.add(firstIdx);
@@ -1085,9 +1157,7 @@ function isPhrasesDirty() {
   const m = appState.modal;
   if (!m || m.kind !== 'phrases' || m.loading || m.tooLarge || m.loadError) return false;
   const current = JSON.stringify(
-    m.items
-      .map((x) => ({ code: x.code.trim(), text: x.text.trim() }))
-      .filter((x) => x.code || x.text),
+    m.items.map(normalizePhraseItem).filter((x) => x.code || x.text.trim()),
   );
   return current !== m.initialItemsJson;
 }
@@ -1369,12 +1439,13 @@ function openPhrasesModal() {
       loadError: '',
       path: '',
       items: [],
+      activeIdx: 0,
       initialItemsJson: '[]',
       discardConfirm: false,
       serverError: '',
       serverConflicts: [],
     },
-    `<h3 class="modal-title">自定义短语</h3>
+    `<h3 class="modal-title">自定义短语与模板</h3>
      <div class="phrases-loading"><span class="spinner"></span><span>正在读取短语配置…</span></div>
      <div class="modal-actions">
        <span class="modal-actions-spacer"></span>
@@ -1385,13 +1456,68 @@ function openPhrasesModal() {
   post({ type: 'loadPhrases' });
 }
 
+function renderPhrasePreviewHtml() {
+  const m = appState.modal;
+  if (!m || m.kind !== 'phrases' || !m.items.length) return '';
+  const idx = Math.min(Math.max(0, Number(m.activeIdx) || 0), m.items.length - 1);
+  const item = m.items[idx];
+  const raw = normalizeTemplateText(item?.text || '');
+  if (!raw.trim()) {
+    return '<div class="phrases-preview-empty">选中并输入内容后，此处将实时显示候选栏预览与确认展开效果。</div>';
+  }
+  const cand = singleLineTemplatePreview(item.code, raw, 36);
+  const expanded = expandTemplatePreview(raw);
+  const hasClip = raw.includes('{{clipboard}}');
+  return `
+    <div class="phrases-preview-head">
+      <span>第 ${idx + 1} 行实时预览</span>
+      ${hasClip ? '<span class="phrases-preview-badge">含剪贴板变量 · 仅确认时读取</span>' : ''}
+    </div>
+    <div class="phrases-preview-line">
+      <span class="phrases-preview-label">候选栏</span>
+      <span class="phrases-preview-pill">${esc(cand)}</span>
+    </div>
+    <div class="phrases-preview-block">
+      <span class="phrases-preview-label">展开后</span>
+      <pre class="phrases-preview-code">${esc(expanded)}</pre>
+    </div>`;
+}
+
+function updatePhrasesPreviewLive() {
+  const box = $('phrases-preview');
+  if (box) box.innerHTML = renderPhrasePreviewHtml();
+}
+
+function insertTemplateVar(token) {
+  const m = appState.modal;
+  if (!m || m.kind !== 'phrases') return;
+  if (!m.items.length) {
+    appendPhraseRow(false);
+  }
+  const idx = Math.min(Math.max(0, Number(m.activeIdx) || 0), m.items.length - 1);
+  const textarea = els.modalDialog.querySelector(`[data-phrase-field="text"][data-idx="${idx}"]`);
+  const cur = String(m.items[idx].text ?? '');
+  const start = textarea ? (textarea.selectionStart ?? cur.length) : cur.length;
+  const end = textarea ? (textarea.selectionEnd ?? cur.length) : cur.length;
+  const next = cur.slice(0, start) + token + cur.slice(end);
+  m.items[idx].text = next;
+  if (textarea) {
+    textarea.value = next;
+    textarea.focus();
+    const pos = start + token.length;
+    textarea.setSelectionRange(pos, pos);
+  }
+  updatePhrasesValidationLive();
+  updatePhrasesPreviewLive();
+}
+
 function renderPhrasesModalBody() {
   const m = appState.modal;
   if (!m || m.kind !== 'phrases') return;
 
   if (m.tooLarge) {
     els.modalDialog.innerHTML = `
-      <h3 class="modal-title">自定义短语</h3>
+      <h3 class="modal-title">自定义短语与模板</h3>
       <div class="phrases-notice-card">
         当前短语文件体积较大（超过内置表格编辑器 30,000 字符安全上限）或包含特殊字节，建议使用系统默认文本编辑器打开编辑。
       </div>
@@ -1410,7 +1536,7 @@ function renderPhrasesModalBody() {
 
   if (m.loadError) {
     els.modalDialog.innerHTML = `
-      <h3 class="modal-title">自定义短语</h3>
+      <h3 class="modal-title">自定义短语与模板</h3>
       <div class="phrases-error-banner">${esc(m.loadError)}</div>
       <div class="modal-actions">
         <button class="btn btn-link" type="button" data-phrase-action="external">用系统编辑器打开</button>
@@ -1425,41 +1551,59 @@ function renderPhrasesModalBody() {
   const conflictSet = new Set([...check.conflictSet, ...(m.serverConflicts || [])]);
   const errorMsg = m.serverError || check.error;
 
+  const varButtonsHtml = TEMPLATE_VARS.map(
+    (v) =>
+      `<button class="var-chip" type="button" title="插入 ${esc(v.token)}" data-phrase-var="${esc(v.token)}">${esc(v.label)} <code>${esc(v.token)}</code></button>`,
+  ).join('');
+
   const listHtml = m.items.length
-    ? `<div class="phrases-table-head"><span class="phrase-col-num">序号</span><span>简码（英文字母）</span><span>短语内容</span><span></span></div>
+    ? `<div class="phrases-table-head"><span class="phrase-col-num">序号</span><span>简码或 /模板码</span><span>短语 / 多行模板（Enter 换行）</span><span></span></div>
        <div class="phrases-scroll" id="phrases-scroll">
          ${m.items
            .map((item, idx) => {
              const isConflict = conflictSet.has(idx);
              const badCode = isConflict || check.invalidCodeSet.has(idx);
              const badText = check.invalidTextSet.has(idx);
-             return `<div class="phrase-row${isConflict ? ' is-conflict' : ''}" data-phrase-idx="${idx}">
+             const isActive = idx === Math.min(Math.max(0, Number(m.activeIdx) || 0), m.items.length - 1);
+             const rows = Math.min(4, Math.max(1, String(item.text || '').split('\n').length));
+             return `<div class="phrase-row${isConflict ? ' is-conflict' : ''}${isActive ? ' is-active' : ''}" data-phrase-idx="${idx}">
                <span class="phrase-line-num">${idx + 1}</span>
-               <input class="field-input is-code${badCode ? ' is-invalid' : ''}" type="text" maxlength="180" spellcheck="false" autocomplete="off" placeholder="如 dz" value="${esc(item.code)}" data-phrase-field="code" data-idx="${idx}">
-               <input class="field-input${badText ? ' is-invalid' : ''}" type="text" maxlength="511" autocomplete="off" placeholder="如 我的常用地址" value="${esc(item.text)}" data-phrase-field="text" data-idx="${idx}">
+               <input class="field-input is-code${badCode ? ' is-invalid' : ''}" type="text" maxlength="180" spellcheck="false" autocomplete="off" placeholder="dz 或 /bug" value="${esc(item.code)}" data-phrase-field="code" data-idx="${idx}">
+               <textarea class="field-input field-textarea${badText ? ' is-invalid' : ''}" rows="${rows}" maxlength="4095" spellcheck="false" placeholder="支持多行与 {{date}} {{cursor}} {{clipboard}}" data-phrase-field="text" data-idx="${idx}">${esc(item.text)}</textarea>
                <button class="phrase-del-btn" type="button" title="删除此行" aria-label="删除第 ${idx + 1} 行" data-phrase-delete="${idx}">${SVG.trash}</button>
              </div>`;
            })
            .join('')}
-       </div>`
+       </div>
+       <div class="phrases-preview" id="phrases-preview">${renderPhrasePreviewHtml()}</div>`
     : `<div class="phrases-empty">
-         <div class="phrases-empty-title">还没有自定义短语</div>
-         <div class="phrases-empty-sub">添加简码与对应短语后，输入简码即可在候选栏快速上屏。</div>
-         <button class="btn btn-soft" type="button" data-phrase-action="add-sample">添加示例行（dz → 我的常用地址）</button>
+         <div class="phrases-empty-title">还没有自定义短语或模板</div>
+         <div class="phrases-empty-sub">添加简码（如 dz）或斜杠模板（如 /bug），支持多行内容、日期、光标与显式剪贴板变量。</div>
+         <div class="phrases-empty-actions">
+           <button class="btn btn-soft" type="button" data-phrase-action="add-sample">添加示例短语（dz）</button>
+           <button class="btn btn-soft" type="button" data-phrase-action="add-template">添加示例模板（/bug）</button>
+         </div>
        </div>`;
 
   els.modalDialog.innerHTML = `
-    <h3 class="modal-title">自定义短语</h3>
-    <p class="modal-body">简码仅支持英文字母且不可重复，保存时自动保留原文件中的 # 注释行。</p>
+    <h3 class="modal-title">自定义短语与模板</h3>
+    <p class="modal-body">简码支持英文字母或 /模板码（不可重复），保存时自动保留原文件中的 # 注释行。斜杠模板仅在空格/数字/点击时确认展开，回车保留原文。</p>
     <div class="phrases-toolbar">
-      <span class="phrases-count" id="phrases-count-text">共 ${nonEmptyCount} 条有效短语</span>
-      <button class="btn btn-soft" type="button" data-phrase-action="add">+ 新增短语</button>
+      <span class="phrases-count" id="phrases-count-text">共 ${nonEmptyCount} 条有效条目</span>
+      <div class="phrases-toolbar-actions">
+        <button class="btn btn-soft btn-compact" type="button" data-phrase-action="add-template">+ 示例模板</button>
+        <button class="btn btn-soft btn-compact" type="button" data-phrase-action="add">+ 新增条目</button>
+      </div>
+    </div>
+    <div class="phrases-vars-bar">
+      <span class="phrases-vars-label">插入变量：</span>
+      ${varButtonsHtml}
     </div>
     ${listHtml}
     <div class="phrases-error-banner" id="phrases-error-banner" ${errorMsg || m.discardConfirm ? '' : 'hidden'}>
       ${
         m.discardConfirm
-          ? '<span>有未保存的短语更改，是否放弃修改？</span> <button class="btn btn-link" type="button" data-phrase-action="keep">继续编辑</button> <button class="btn btn-danger-text" type="button" data-modal-close>放弃更改</button>'
+          ? '<span>有未保存的更改，是否放弃修改？</span> <button class="btn btn-link" type="button" data-phrase-action="keep">继续编辑</button> <button class="btn btn-danger-text" type="button" data-modal-close>放弃更改</button>'
           : esc(errorMsg)
       }
     </div>
@@ -1480,7 +1624,7 @@ function updatePhrasesValidationLive() {
   const check = validatePhraseRows(m.items);
   const nonEmptyCount = m.items.filter((x) => x.code.trim() || x.text.trim()).length;
   const countEl = $('phrases-count-text');
-  if (countEl) countEl.textContent = `共 ${nonEmptyCount} 条有效短语`;
+  if (countEl) countEl.textContent = `共 ${nonEmptyCount} 条有效条目`;
 
   els.modalDialog.querySelectorAll('.phrase-row').forEach((row) => {
     const idx = Number(row.dataset.phraseIdx);
@@ -1499,19 +1643,30 @@ function updatePhrasesValidationLive() {
   }
 }
 
-function appendPhraseRow(sample = false) {
+function appendPhraseRow(mode = false) {
   const m = appState.modal;
   if (!m || m.kind !== 'phrases') return;
   m.serverError = '';
   m.serverConflicts = [];
   m.discardConfirm = false;
-  m.items.push(sample ? { code: 'dz', text: '我的常用地址' } : { code: '', text: '' });
+  if (mode === 'template') {
+    m.items.push({
+      code: '/bug',
+      text: '问题：{{cursor}}\n日期：{{date}}\n复现：',
+    });
+  } else if (mode === true) {
+    m.items.push({ code: 'dz', text: '我的常用地址' });
+  } else {
+    m.items.push({ code: '', text: '' });
+  }
+  const lastIdx = m.items.length - 1;
+  m.activeIdx = lastIdx;
   renderPhrasesModalBody();
   const scrollBox = $('phrases-scroll');
   if (scrollBox) scrollBox.scrollTop = scrollBox.scrollHeight;
-  const lastIdx = m.items.length - 1;
+  const focusField = mode === true || mode === 'template' ? 'text' : 'code';
   const target = els.modalDialog.querySelector(
-    `[data-phrase-field="${sample ? 'text' : 'code'}"][data-idx="${lastIdx}"]`,
+    `[data-phrase-field="${focusField}"][data-idx="${lastIdx}"]`,
   );
   target?.focus();
 }
@@ -1756,11 +1911,17 @@ els.modalDialog.addEventListener('click', (e) => {
     if (act === 'open-learning') post({ type: 'openLearningLocation' });
     return;
   }
+  const varChip = e.target.closest('[data-phrase-var]');
+  if (varChip && appState.modal?.kind === 'phrases') {
+    insertTemplateVar(varChip.dataset.phraseVar);
+    return;
+  }
   const phraseAction = e.target.closest('[data-phrase-action]');
   if (phraseAction) {
     const act = phraseAction.dataset.phraseAction;
     if (act === 'add') appendPhraseRow(false);
     else if (act === 'add-sample') appendPhraseRow(true);
+    else if (act === 'add-template') appendPhraseRow('template');
     else if (act === 'save') submitPhrases();
     else if (act === 'external') post({ type: 'openPhrasesExternal' });
     else if (act === 'keep' && appState.modal?.kind === 'phrases') {
@@ -1773,6 +1934,7 @@ els.modalDialog.addEventListener('click', (e) => {
   if (delBtn && appState.modal?.kind === 'phrases') {
     const idx = Number(delBtn.dataset.phraseDelete);
     appState.modal.items.splice(idx, 1);
+    appState.modal.activeIdx = Math.max(0, Math.min(appState.modal.activeIdx || 0, appState.modal.items.length - 1));
     appState.modal.serverError = '';
     appState.modal.serverConflicts = [];
     renderPhrasesModalBody();
@@ -1855,7 +2017,26 @@ els.modalDialog.addEventListener('input', (e) => {
   const field = input.dataset.phraseField;
   if (appState.modal.items[idx]) {
     appState.modal.items[idx][field] = input.value;
+    appState.modal.activeIdx = idx;
+    if (field === 'text' && input.tagName === 'TEXTAREA') {
+      const lineCount = Math.min(4, Math.max(1, input.value.split('\n').length));
+      input.rows = lineCount;
+    }
     updatePhrasesValidationLive();
+    updatePhrasesPreviewLive();
+  }
+});
+
+els.modalDialog.addEventListener('focusin', (e) => {
+  const input = e.target.closest('[data-phrase-field]');
+  if (!input || appState.modal?.kind !== 'phrases') return;
+  const idx = Number(input.dataset.idx);
+  if (Number.isInteger(idx) && appState.modal.activeIdx !== idx) {
+    appState.modal.activeIdx = idx;
+    els.modalDialog.querySelectorAll('.phrase-row').forEach((row) => {
+      row.classList.toggle('is-active', Number(row.dataset.phraseIdx) === idx);
+    });
+    updatePhrasesPreviewLive();
   }
 });
 
@@ -1873,15 +2054,18 @@ els.modalDialog.addEventListener('change', (e) => {
 els.modalDialog.addEventListener('keydown', (e) => {
   const input = e.target.closest('[data-phrase-field]');
   if (!input || appState.modal?.kind !== 'phrases' || e.key !== 'Enter') return;
-  e.preventDefault();
   const idx = Number(input.dataset.idx);
   const field = input.dataset.phraseField;
   if (field === 'code') {
+    e.preventDefault();
     els.modalDialog.querySelector(`[data-phrase-field="text"][data-idx="${idx}"]`)?.focus();
-  } else if (idx === appState.modal.items.length - 1) {
-    appendPhraseRow(false);
-  } else {
-    els.modalDialog.querySelector(`[data-phrase-field="code"][data-idx="${idx + 1}"]`)?.focus();
+  } else if (e.ctrlKey || e.metaKey) {
+    e.preventDefault();
+    if (idx === appState.modal.items.length - 1) {
+      appendPhraseRow(false);
+    } else {
+      els.modalDialog.querySelector(`[data-phrase-field="code"][data-idx="${idx + 1}"]`)?.focus();
+    }
   }
 });
 
@@ -2014,10 +2198,11 @@ window.__SUYAN_RECEIVE__ = function receive(ev) {
       appState.modal.items = Array.isArray(payload?.items)
         ? payload.items.map((x) => ({ code: String(x.code || ''), text: String(x.text || '') }))
         : [];
+      appState.modal.activeIdx = 0;
       appState.modal.initialItemsJson = JSON.stringify(
         appState.modal.items
-          .map((x) => ({ code: x.code.trim(), text: x.text.trim() }))
-          .filter((x) => x.code || x.text),
+          .map(normalizePhraseItem)
+          .filter((x) => x.code || x.text.trim()),
       );
       renderPhrasesModalBody();
       break;
