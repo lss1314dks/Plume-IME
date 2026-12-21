@@ -3,9 +3,13 @@ use suyan_core::*;
 use anyhow::{Result,ensure};
 mod emoji;
 mod emoji_aliases;
+mod learning;
 mod literal;
 mod mixed;
 pub use emoji::{configure_emoji_history, emoji_history_dirty, flush_emoji_history};
+pub use learning::{
+    configure_mixed_learning, flush_mixed_learning, mixed_learning_dirty, reload_mixed_learning,
+};
 
 unsafe extern "C" {
     fn sy_start(shared:*const c_char,user:*const c_char);
@@ -81,6 +85,8 @@ fn session_changed(a: &Settings, b: &Settings) -> bool {
     schema(a) != schema(b) || a.page != b.page
         || a.chinese_punctuation != b.chinese_punctuation || a.emoji_picker != b.emoji_picker
         || a.literal_protection != b.literal_protection
+        || a.domain_packs != b.domain_packs
+        || a.mixed_learning != b.mixed_learning
 }
 
 pub struct Engine {rt:Rc<Runtime>,pub settings:Settings,words:Rc<WordIndex>}
@@ -96,6 +102,7 @@ impl Engine{
         unsafe{sy_start(shared.as_ptr(),user.as_ptr())};
         let settings = Settings::load();
         configure_emoji_history(settings.emoji_history);
+        reload_mixed_learning(settings.mixed_learning);
         // Startup keeps healthy sources usable even if one source cannot be read.
         // Explicit reloads are strict and leave the active snapshot intact on error.
         let words = WordIndex::build(
@@ -109,6 +116,7 @@ impl Engine{
         if let Ok(words) = WordIndex::load() {
             *self = self.reconfigured(Settings::load(), Some(words));
             configure_emoji_history(self.settings.emoji_history);
+            reload_mixed_learning(self.settings.mixed_learning);
         }
     }
     pub fn reconfigured(&self, settings: Settings, words: Option<WordIndex>) -> Self {
@@ -139,14 +147,16 @@ impl Engine{
         }
         Ok(Session{_rt:self.rt.clone(),id,exact,schema:schema(cfg),exact_raw:String::new(),promoted:0,words:self.words.clone(),page_size:cfg.page,english,punct_default:cfg.chinese_punctuation,wide:false,
             chinese:cfg.chinese_punctuation,emoji_enabled:cfg.emoji_picker,emoji:emoji::EmojiSession::default(),
-            literal_enabled:cfg.literal_protection,literal:None,edit:None,injected:0..0,recent_ascii:String::new(),
+            literal_enabled:cfg.literal_protection,domain_packs:cfg.domain_packs,mixed_learning:cfg.mixed_learning,
+            literal:None,edit:None,injected:0..0,recent_ascii:String::new(),
             frame:Frame{english,..Default::default()},prefix:0,digit:false,quote:[false;2]})
     }
 }
 pub struct Session {
     _rt:Rc<Runtime>, id:usize, exact:usize, exact_raw:String, promoted:usize, page_size:usize, schema:(u8,bool), words:Rc<WordIndex>,
     punct_default:bool, english:bool,wide:bool,chinese:bool,emoji_enabled:bool,emoji:emoji::EmojiSession,
-    literal_enabled:bool,literal:Option<literal::LiteralSession>,edit:Option<mixed::Edit>,injected:std::ops::Range<usize>,recent_ascii:String,
+    literal_enabled:bool,domain_packs:DomainPacks,mixed_learning:bool,
+    literal:Option<literal::LiteralSession>,edit:Option<mixed::Edit>,injected:std::ops::Range<usize>,recent_ascii:String,
     prefix:usize,digit:bool,quote:[bool;2],pub frame:Frame
 }
 pub struct SessionUpdate {
@@ -169,6 +179,8 @@ impl SessionUpdate {
         s.page_size = self.cfg.page;
         s.emoji_enabled = self.cfg.emoji_picker;
         s.literal_enabled = self.cfg.literal_protection;
+        s.domain_packs = self.cfg.domain_packs;
+        s.mixed_learning = self.cfg.mixed_learning;
         if s.punct_default != self.cfg.chinese_punctuation {
             s.punct_default = self.cfg.chinese_punctuation;
             s.chinese = s.punct_default;
@@ -262,25 +274,77 @@ impl Session{
         if self.promoted>0 {f.choices[..=self.promoted].rotate_right(1);}
         // Keep native choices reachable, including those pushed onto the next page.
         if page==0 && !f.preedit.is_empty() && f.preedit.is_ascii() {
-            let mixed=if self.prefix==0 { self._rt.mixed.borrow_mut().compose(&raw,&f.choices) } else { None };
+            let mut learned = if self.prefix==0 && self.mixed_learning {
+                learning::lookup(&raw)
+            } else {
+                Vec::new()
+            };
+            if self.prefix==0 && self.promoted==0 && let Some(top)=learned.first()
+                && let Some(idx)=f.choices.iter().position(|c|c==top)
+            {
+                if idx>0 {
+                    f.choices[..=idx].rotate_right(1);
+                    self.promoted=idx;
+                }
+                learned.remove(0);
+            }
+            learned.retain(|s| !f.choices.contains(s));
+
+            let mixed=if self.prefix==0 {
+                self._rt.mixed.borrow_mut().compose(&raw,&f.choices,self.domain_packs)
+            } else { None };
             f.mixed_edit=mixed.as_ref().is_some_and(|(_,v)|v.iter().any(|s|!s.is_ascii()));
-            let extra=mixed.or_else(|| {
-                if !self.literal_enabled {return None;}
-                literal::should_inject_literal_candidate(&raw,self.prefix>0,&f.choices)
-                    .map(|idx|(idx,vec![raw]))
-            });
+            let pack_extra=if self.prefix==0 && mixed.is_none() && self.domain_packs.any_enabled() {
+                let lower=raw.to_ascii_lowercase();
+                lookup_pack_term(self.domain_packs,&lower).and_then(|term|{
+                    if f.choices.iter().any(|c|c==term.canonical) {
+                        return None;
+                    }
+                    let pos=if term.priority==PackPriority::Primary {
+                        0
+                    } else {
+                        usize::from(!f.choices.is_empty())
+                    };
+                    Some((pos,vec![term.canonical.to_owned()]))
+                })
+            } else { None };
+            let extra=if !learned.is_empty() {
+                let mut merged=learned;
+                if let Some((_,items))=mixed {
+                    for s in items {
+                        if !merged.contains(&s) && !f.choices.contains(&s) {
+                            merged.push(s);
+                        }
+                    }
+                } else if let Some((_,items))=pack_extra {
+                    for s in items {
+                        if !merged.contains(&s) && !f.choices.contains(&s) {
+                            merged.push(s);
+                        }
+                    }
+                }
+                Some((0,merged))
+            } else {
+                mixed.or(pack_extra).or_else(|| {
+                    if !self.literal_enabled {return None;}
+                    literal::should_inject_literal_candidate(&raw,self.prefix>0,&f.choices)
+                        .map(|idx|(idx,vec![raw]))
+                })
+            };
             if let Some((idx,mut texts))=extra {
                 let pos=idx.min(f.choices.len());
                 texts.truncate(self.page_size.saturating_sub(pos.max(1)));
-                // A native promotion must never cross the page boundary.
-                if self.promoted>0 && self.promoted+texts.len()>=self.page_size {
-                    f.choices[..=self.promoted].rotate_left(1);
-                    self.promoted=0;
+                if !texts.is_empty() {
+                    // A native promotion must never cross the page boundary.
+                    if self.promoted>0 && self.promoted+texts.len()>=self.page_size {
+                        f.choices[..=self.promoted].rotate_left(1);
+                        self.promoted=0;
+                    }
+                    self.injected=pos..pos+texts.len();
+                    f.choices.splice(pos..pos,texts);
+                    f.more |= f.choices.len()>self.page_size;
+                    f.choices.truncate(self.page_size);
                 }
-                self.injected=pos..pos+texts.len();
-                f.choices.splice(pos..pos,texts);
-                f.more |= f.choices.len()>self.page_size;
-                f.choices.truncate(self.page_size);
             }
         }
         f.selected=f.selected.min(f.choices.len().saturating_sub(1));
@@ -288,8 +352,11 @@ impl Session{
     }
     fn choose(&mut self,k:usize)->Frame{
         if k>=self.frame.choices.len(){return self.frame.clone();}
+        let raw_before=self.raw();
         if self.frame.page==0 && self.injected.contains(&k) {
-            return self.finish(self.frame.choices[k].clone());
+            let text=self.frame.choices[k].clone();
+            if self.mixed_learning {learning::record(&raw_before,&text);}
+            return self.finish(text);
         }
         let k_adj=if self.frame.page==0 && k>=self.injected.end {k-self.injected.len()} else {k};
         // Convert the visual position back to the engine index on every selection path.
@@ -302,7 +369,11 @@ impl Session{
         let pos=(self.frame.page*self.page_size).saturating_sub(lit_shift)+original;
         if pos<self.prefix {return self.finish(self.frame.choices[k].clone());}
         unsafe{sy_pick(self.id,(pos-self.prefix) as i32);}
-        self.snapshot(0,0)
+        let f=self.snapshot(0,0);
+        if self.mixed_learning && f.preedit.is_empty() && !f.commit.is_empty() {
+            learning::record(&raw_before,&f.commit);
+        }
+        f
     }
     fn finish(&mut self,text:String)->Frame{
         self.edit=None;
@@ -337,13 +408,17 @@ impl Session{
         if let Some(mut edit)=self.edit.take(){
             if matches!(key,Enter|Shift) {
                 if matches!(key,Shift){self.english=!self.english;}
+                else if self.mixed_learning {learning::record(&edit.raw,&edit.raw);}
                 self.frame=self.finish(edit.raw);
                 self.frame.wide=self.wide;
                 return self.frame.clone()
             }
             if matches!(key,NextTab|PrevTab|Esc|Back|Space|Next|Prev|Up|Down|Pick(_)|Char('1'..='9'|'='|'-')){
-                let f=edit.handle(&mut self._rt.mixed.borrow_mut(),&key,&self.frame,self.page_size);
+                let f=edit.handle(&mut self._rt.mixed.borrow_mut(),&key,&self.frame,self.page_size,self.domain_packs);
                 self.frame=if !f.commit.is_empty(){
+                    if self.mixed_learning && !matches!(key,Esc) {
+                        learning::record(&edit.raw,&f.commit);
+                    }
                     let mut done=self.finish(f.commit);
                     done.wide=self.wide;
                     done
@@ -358,7 +433,7 @@ impl Session{
         }else if matches!(key,NextTab|PrevTab) && self.frame.mixed_edit {
             let raw=if self.literal.is_some(){self.frame.preedit.clone()}else{self.raw()};
             let edit=mixed::Edit::new(self.frame.clone(),raw);
-            if let Some(f)=edit.render(&mut self._rt.mixed.borrow_mut(),0,self.page_size)
+            if let Some(f)=edit.render(&mut self._rt.mixed.borrow_mut(),0,self.page_size,self.domain_packs)
                 && !f.preedit.is_empty(){
                 self.edit=Some(edit);
                 self.frame=f;
@@ -401,14 +476,21 @@ impl Session{
                 _ => {
                     let (chinese, wide, digit, quote) = (self.chinese, self.wide, self.digit, &mut self.quote);
                     let edited=matches!(key,Char(_)|Back|Delete|Numpad(_));
+                    let is_cancel=matches!(key,Esc);
+                    let lit_raw=self.literal.as_ref().unwrap().buf().to_owned();
                     let action = self.literal.as_mut().unwrap().handle(key, |c| punct_char(chinese, wide, digit, quote, c));
                     match action {
                         literal::LiteralAction::Stay => {
                             let lit=self.literal.as_mut().unwrap();
-                            if edited {lit.refresh_mixed(&mut self._rt.mixed.borrow_mut());}
+                            if edited {lit.refresh_mixed(&mut self._rt.mixed.borrow_mut(),self.domain_packs);}
                             lit.frame(self.english,self.wide)
                         },
-                        literal::LiteralAction::Commit(text) => self.finish(text),
+                        literal::LiteralAction::Commit(text) => {
+                            if self.mixed_learning && !is_cancel && !text.is_empty() {
+                                learning::record(&lit_raw,&text);
+                            }
+                            self.finish(text)
+                        },
                         literal::LiteralAction::ToggleEnglish(text) => {
                             self.english = !self.english;
                             self.finish(text)
@@ -484,8 +566,16 @@ impl Session{
                 self.emoji_frame()
             }
             Esc if active=>self.finish(String::new()),
-            Enter if active=>self.finish(self.raw()),
-            Space if active=>if self.frame.choices.is_empty(){self.finish(self.raw())}else{self.choose(s)},
+            Enter if active=>{
+                let raw=self.raw();
+                if self.mixed_learning {learning::record(&raw,&raw);}
+                self.finish(raw)
+            },
+            Space if active=>if self.frame.choices.is_empty(){
+                let raw=self.raw();
+                if self.mixed_learning {learning::record(&raw,&raw);}
+                self.finish(raw)
+            }else{self.choose(s)},
             Space=>self.finish(if self.wide{"　"}else{" "}.into()),
             Pick(k) if active=>self.choose(k),
             Char('1'..='9') if active=>{let Char(c)=key else{unreachable!()};self.choose(c as usize-49)}
@@ -576,6 +666,8 @@ mod tests {
             Settings { chinese_punctuation: false, ..cfg.clone() },
             Settings { emoji_picker: false, ..cfg.clone() },
             Settings { literal_protection: false, ..cfg.clone() },
+            Settings { domain_packs: DomainPacks { ai: true, ..DomainPacks::default() }, ..cfg.clone() },
+            Settings { mixed_learning: false, ..cfg.clone() },
         ] {
             assert!(session_changed(&old, &change));
             assert_eq!(schema(&old), schema(&change));
@@ -885,6 +977,110 @@ mod tests {
         let f = s_legacy.input(Key::Char(':'));
         assert!(f.commit.ends_with('：'));
         assert!(f.preedit.is_empty());
+
+        // M3.1 Domain Packs integration checks (enable / mixed / secondary safety / disable rollback)
+        engine.settings.literal_protection = true;
+        engine.settings.mixed_learning = false;
+        reload_mixed_learning(false);
+        engine.settings.domain_packs = DomainPacks::default();
+        let baseline_of = |eng: &Engine, raw: &str| -> Vec<String> {
+            let mut s = eng.session(false).unwrap();
+            for c in raw.chars() { s.input(Key::Char(c)); }
+            let out = s.frame.choices.clone();
+            s.input(Key::Esc);
+            out
+        };
+        let deepseek_base = baseline_of(&engine, "deepseek");
+        let nextjs_base = baseline_of(&engine, "nextjs");
+        let fastapi_base = baseline_of(&engine, "fastapi");
+        let clickhouse_base = baseline_of(&engine, "clickhouse");
+        let kubectl_base = baseline_of(&engine, "kubectl");
+
+        engine.settings.domain_packs = DomainPacks::all();
+        assert_eq!(baseline_of(&engine, "deepseek").first().map(String::as_str), Some("DeepSeek"));
+        assert_eq!(baseline_of(&engine, "nextjs").first().map(String::as_str), Some("Next.js"));
+        assert_eq!(baseline_of(&engine, "fastapi").first().map(String::as_str), Some("FastAPI"));
+        assert_eq!(baseline_of(&engine, "clickhouse").first().map(String::as_str), Some("ClickHouse"));
+        assert_eq!(baseline_of(&engine, "kubectl").first().map(String::as_str), Some("kubectl"));
+        assert_eq!(
+            baseline_of(&engine, "yongnextjskaifa").first().map(String::as_str),
+            Some("用Next.js开发")
+        );
+        // Secondary abbreviations must never steal Chinese top choice
+        let mut s_sec = engine.session(false).unwrap();
+        for c in "rag".chars() { s_sec.input(Key::Char(c)); }
+        assert!(s_sec.frame.choices.iter().any(|c| c == "RAG"));
+        s_sec.input(Key::Esc);
+
+        // Disabling all packs restores exact baseline ranking
+        engine.settings.domain_packs = DomainPacks::default();
+        assert_eq!(baseline_of(&engine, "deepseek"), deepseek_base);
+        assert_eq!(baseline_of(&engine, "nextjs"), nextjs_base);
+        assert_eq!(baseline_of(&engine, "fastapi"), fastapi_base);
+        assert_eq!(baseline_of(&engine, "clickhouse"), clickhouse_base);
+        assert_eq!(baseline_of(&engine, "kubectl"), kubectl_base);
+
+        // M3.3 Mixed-input & casing local learning integration checks
+        let phrases_file = home().join("phrases.tsv");
+        fs::write(&phrases_file, "dz\t测试地址\r\n").unwrap();
+        let phrases_before = fs::read(&phrases_file).unwrap();
+
+        engine.settings.mixed_learning = true;
+        engine.settings.domain_packs = DomainPacks::default();
+        reload_mixed_learning(true);
+        let mut s_learn = engine.session(false).unwrap();
+
+        // Confirm custom-cased ASCII identifier with Enter -> learned & boosted
+        for c in "MyCustomVar".chars() { s_learn.input(Key::Char(c)); }
+        assert_eq!(s_learn.input(Key::Enter).commit, "MyCustomVar");
+        // Confirm mixed composition via Tab segment edit -> learned & boosted
+        for c in "jianchaGitHubjiekou".chars() { s_learn.input(Key::Char(c)); }
+        assert_eq!(s_learn.input(Key::Space).commit, "检查GitHub接口");
+        // Esc-canceled input and URL/path must NOT be learned
+        for c in "EscOnlyVar".chars() { s_learn.input(Key::Char(c)); }
+        s_learn.input(Key::Esc);
+        type_all(&mut s_learn, "https://example.com/no-learn", Some(Key::Enter));
+        type_all(&mut s_learn, r"C:\Users\dev\no_learn.rs", Some(Key::Enter));
+        flush_mixed_learning();
+
+        // Simulate full restart via reload from disk
+        reload_mixed_learning(true);
+        let entries = load_mixed_learning_from(&mixed_learning_path());
+        assert!(entries.iter().any(|e| e.key == "mycustomvar" && e.text == "MyCustomVar"));
+        assert!(entries.iter().any(|e| e.key == "jianchagithubjiekou" && e.text == "检查GitHub接口"));
+        assert!(!entries.iter().any(|e| e.key == "esconlyvar"));
+        assert!(!entries.iter().any(|e| e.text.contains("http") || e.text.contains("C:\\")));
+
+        // Lowercase lookup now surfaces boosted casing at position 0
+        let mut s_restarted = engine.session(false).unwrap();
+        for c in "mycustomvar".chars() { s_restarted.input(Key::Char(c)); }
+        assert_eq!(s_restarted.frame.choices.first().map(String::as_str), Some("MyCustomVar"));
+        s_restarted.input(Key::Esc);
+
+        // Disabling mixed_learning stops both boosting and recording new items
+        engine.settings.mixed_learning = false;
+        reload_mixed_learning(false);
+        let mut s_off_ml = engine.session(false).unwrap();
+        for c in "mycustomvar".chars() { s_off_ml.input(Key::Char(c)); }
+        assert_ne!(s_off_ml.frame.choices.first().map(String::as_str), Some("MyCustomVar"));
+        s_off_ml.input(Key::Esc);
+        for c in "IgnoredVar".chars() { s_off_ml.input(Key::Char(c)); }
+        assert_eq!(s_off_ml.input(Key::Enter).commit, "IgnoredVar");
+        flush_mixed_learning();
+        let entries_after_off = load_mixed_learning_from(&mixed_learning_path());
+        assert!(!entries_after_off.iter().any(|e| e.key == "ignoredvar"));
+
+        // Deleting an entry removes boosting after reload
+        assert!(delete_mixed_learning_at(&mixed_learning_path(), "mycustomvar", "MyCustomVar").unwrap());
+        engine.settings.mixed_learning = true;
+        reload_mixed_learning(true);
+        let mut s_deleted = engine.session(false).unwrap();
+        for c in "mycustomvar".chars() { s_deleted.input(Key::Char(c)); }
+        assert_ne!(s_deleted.frame.choices.first().map(String::as_str), Some("MyCustomVar"));
+        s_deleted.input(Key::Esc);
+
+        // Existing custom phrases file must stay byte-identical
+        assert_eq!(fs::read(&phrases_file).unwrap(), phrases_before);
     }
 }
 

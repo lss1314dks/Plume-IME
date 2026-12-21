@@ -15,7 +15,17 @@ const DEFAULT_SETTINGS = {
   emoji_history: true,
   literal_protection: true,
   app_rules: [],
+  domain_packs: { ai: false, frontend: false, backend: false, database: false, cli: false },
+  mixed_learning: true,
 };
+
+const DEFAULT_PACK_STATS = [
+  { id: 'ai', name: 'AI 与大模型', summary: '覆盖大模型、RAG、Agent 与训练推理框架', examples: 'DeepSeek · PyTorch · LangChain', count: 32 },
+  { id: 'frontend', name: '前端开发', summary: '覆盖主流框架、构建工具、样式与桌面端技术', examples: 'Next.js · Tailwind CSS · Vitest', count: 39 },
+  { id: 'backend', name: '后端与云原生', summary: '覆盖 Web 框架、网关、消息队列与可观测栈', examples: 'FastAPI · gRPC · Kubernetes', count: 36 },
+  { id: 'database', name: '数据库与存储', summary: '覆盖关系型、分析型、向量库与 ORM 工具', examples: 'PostgreSQL · ClickHouse · Drizzle', count: 31 },
+  { id: 'cli', name: '命令行与运维', summary: '覆盖容器编排、构建系统与常用终端工具', examples: 'kubectl · Terraform · ripgrep', count: 38 },
+];
 
 const APP_RULE_MODES = [
   { value: 'follow_global', label: '跟随全局' },
@@ -71,6 +81,14 @@ const HELP = [
     title: '开发原文保护',
     body: '中文模式下自动保护明确的 URL、Windows 盘符路径、IP 与端口，保留原文与半角符号且不自动执行命令；对 npm、git、变量名等歧义内容提供原文候选，同时保留中文选择、回车原文、数字标点与冒号表情入口。关闭即可恢复旧版行为。',
   },
+  {
+    title: '混输组合与大小写学习',
+    body: '仅记录你主动确认过的混输组合和含大写字母的术语/标识符（绝不记录 URL、盘符路径、密码框或按 Esc 取消的输入），独立保存在本机 mixed_learning.json 中。支持随时查看、删除单条、清空、导出或关闭，升级保留原有短语与个人词库。',
+  },
+  {
+    title: '专业领域词包',
+    body: '按领域独立启停：AI 与大模型、前端开发、后端与云原生、数据库与存储、命令行与运维。默认全部关闭以保持既有排序基线；短词和易与拼音冲突的缩写仅作为备选候选，绝不抢占中文首选。停用后立即恢复原排序基线。',
+  },
 ];
 
 const FUZZY_GROUPS = [
@@ -124,6 +142,8 @@ const appState = {
   settings: { ...DEFAULT_SETTINGS },
   systemDark: window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false,
   phrasesCount: 0,
+  mixedLearningCount: 0,
+  packStats: DEFAULT_PACK_STATS,
   learningLocation: '',
   learningExists: false,
   records: [],
@@ -178,6 +198,10 @@ function utf8Bytes(str) {
 const mockStore = {
   settings: { ...DEFAULT_SETTINGS },
   phrases: [{ code: 'dz', text: '我的常用地址' }],
+  mixedLearning: [
+    { key: 'jiancharedisdehuancunpeizhi', text: '检查Redis的缓存配置', count: 4, updatedAt: 1734750000 },
+    { key: 'mycustomvar', text: 'MyCustomVar', count: 2, updatedAt: 1734749000 },
+  ],
   records: [
     {
       id: 'demo-1.json',
@@ -206,6 +230,8 @@ function handleMockIpc(msg) {
       settings: { ...mockStore.settings },
       systemDark: appState.systemDark,
       phrasesCount: mockStore.phrases.length,
+      mixedLearningCount: mockStore.mixedLearning.length,
+      packStats: DEFAULT_PACK_STATS,
       learningLocation: 'C:\\Users\\Demo\\AppData\\Local\\SuyanIME\\rime\\rime_ice.userdb',
       learningExists: true,
       records: [...mockStore.records],
@@ -218,6 +244,8 @@ function handleMockIpc(msg) {
         settings: { ...mockStore.settings },
         systemDark: appState.systemDark,
         phrasesCount: mockStore.phrases.length,
+        mixedLearningCount: mockStore.mixedLearning.length,
+        packStats: DEFAULT_PACK_STATS,
         learningLocation: 'C:\\Users\\Demo\\AppData\\Local\\SuyanIME\\rime\\rime_ice.userdb',
         learningExists: true,
         records: [...mockStore.records],
@@ -285,6 +313,35 @@ function handleMockIpc(msg) {
       break;
     case 'importBooks':
     case 'exportBooks':
+      send('toast', { text: '文件对话框仅在桌面端 WebView2 中可用', kind: 'info' });
+      break;
+    case 'loadMixedLearning':
+      send('mixedLearning', {
+        items: mockStore.mixedLearning.map((x) => ({ ...x })),
+        path: 'C:\\Users\\Demo\\AppData\\Local\\SuyanIME\\mixed_learning.json',
+      });
+      break;
+    case 'deleteMixedLearning':
+      mockStore.mixedLearning = mockStore.mixedLearning.filter(
+        (x) => !(x.key === msg.key && x.text === msg.text),
+      );
+      emitState();
+      send('mixedLearning', {
+        items: mockStore.mixedLearning.map((x) => ({ ...x })),
+        path: 'C:\\Users\\Demo\\AppData\\Local\\SuyanIME\\mixed_learning.json',
+      });
+      send('toast', { text: '已删除该条混输学习记录', kind: 'success' });
+      break;
+    case 'clearMixedLearning':
+      mockStore.mixedLearning = [];
+      emitState();
+      send('mixedLearning', {
+        items: [],
+        path: 'C:\\Users\\Demo\\AppData\\Local\\SuyanIME\\mixed_learning.json',
+      });
+      send('toast', { text: '已清空混输学习记录', kind: 'success' });
+      break;
+    case 'exportMixedLearning':
       send('toast', { text: '文件对话框仅在桌面端 WebView2 中可用', kind: 'info' });
       break;
   }
@@ -560,6 +617,16 @@ function buildPageHtml(pageIndex) {
           </div>
           <div class="row-end">${switchHtml('sw-learning', cfg.learning, '本地词频学习')}</div>
         </div>
+        <div class="row row-interactive has-sub" data-toggle="mixed_learning">
+          <div class="row-main">
+            <div class="row-title-line"><span class="row-title">混输组合与大小写学习</span>${helpBtnHtml(8, '混输组合与大小写学习')}</div>
+            <div class="row-sub">仅记录已确认的混输组合与大写术语，关闭后暂停新增和加权</div>
+          </div>
+          <div class="row-end">
+            <button class="btn btn-soft btn-compact" id="btn-manage-mixed-learning" type="button" data-busy-lock>管理（${appState.mixedLearningCount} 条）</button>
+            ${switchHtml('sw-mixed-learning', cfg.mixed_learning, '混输组合与大小写学习')}
+          </div>
+        </div>
         <div class="row row-interactive has-sub" id="row-phrases">
           <div class="row-main">
             <div class="row-title-line"><span class="row-title">自定义短语</span></div>
@@ -639,6 +706,9 @@ function buildPageHtml(pageIndex) {
       </div>`;
   }
 
+  const packs = appState.packStats?.length ? appState.packStats : DEFAULT_PACK_STATS;
+  const enabledPacks = cfg.domain_packs || {};
+  const enabledPackCount = packs.filter((p) => Boolean(enabledPacks[p.id])).length;
   return `${header}
     <div class="dropzone${appState.dragActive ? ' is-drag-over' : ''}" id="books-dropzone">
       <div class="icon-tile">${SVG.upload}</div>
@@ -647,6 +717,27 @@ function buildPageHtml(pageIndex) {
         <div class="row-sub">支持 TXT、TSV，可一次选择多个文件</div>
       </div>
       <button class="btn btn-primary" id="btn-import-books" type="button" data-busy-lock>选择文件</button>
+    </div>
+    <div class="books-toolbar">
+      <span class="books-toolbar-title" id="packs-count-title">专业领域词包 · 已启用 ${enabledPackCount}/${packs.length}</span>
+      ${helpBtnHtml(9, '专业领域词包')}
+    </div>
+    <div class="card card-clipped" id="domain-packs-card">
+      ${packs
+        .map((p) => {
+          const on = Boolean(enabledPacks[p.id]);
+          return `<div class="row row-interactive has-sub" data-pack-toggle="${esc(p.id)}">
+            <div class="row-main">
+              <div class="row-title-line"><span class="row-title">${esc(p.name)}</span><span class="pack-count-pill">${Number(p.count || 0)} 词</span></div>
+              <div class="row-sub">${esc(p.summary)}</div>
+            </div>
+            <div class="row-end">
+              <span class="example-pill">${esc(p.examples)}</span>
+              ${switchHtml(`sw-pack-${esc(p.id)}`, on, p.name)}
+            </div>
+          </div>`;
+        })
+        .join('')}
     </div>
     <div class="books-toolbar">
       <span class="books-toolbar-title" id="books-count-title">导入记录 · ${appState.records.length}</span>
@@ -701,6 +792,9 @@ function syncActivePageInPlace() {
     setSwitchVisual('sw-emoji-picker', cfg.emoji_picker);
     setSwitchVisual('sw-emoji-history', cfg.emoji_history);
     setSwitchVisual('sw-learning', cfg.learning);
+    setSwitchVisual('sw-mixed-learning', cfg.mixed_learning);
+    const mlBtn = $('btn-manage-mixed-learning');
+    if (mlBtn) mlBtn.textContent = `管理（${appState.mixedLearningCount} 条）`;
     const rulesEl = $('home-app-rules-count');
     if (rulesEl) {
       const n = Array.isArray(cfg.app_rules) ? cfg.app_rules.length : 0;
@@ -741,6 +835,14 @@ function syncActivePageInPlace() {
   } else if (appState.activePage === 3) {
     const dz = $('books-dropzone');
     if (dz) dz.classList.toggle('is-drag-over', appState.dragActive);
+    const packs = appState.packStats?.length ? appState.packStats : DEFAULT_PACK_STATS;
+    const enabledPacks = cfg.domain_packs || {};
+    const enabledPackCount = packs.filter((p) => Boolean(enabledPacks[p.id])).length;
+    const packsTitle = $('packs-count-title');
+    if (packsTitle) packsTitle.textContent = `专业领域词包 · 已启用 ${enabledPackCount}/${packs.length}`;
+    for (const p of packs) {
+      setSwitchVisual(`sw-pack-${p.id}`, Boolean(enabledPacks[p.id]));
+    }
     const title = $('books-count-title');
     if (title) title.textContent = `导入记录 · ${appState.records.length}`;
     const card = $('books-records-card');
@@ -1034,6 +1136,72 @@ function isAppRulesDirty() {
       .filter((x) => x.app),
   );
   return current !== m.initialJson;
+}
+
+function openMixedLearningModal() {
+  presentModal(
+    { kind: 'mixed-learning', loading: true, items: [], path: '', filter: '' },
+    `<h3 class="modal-title">混输学习记录</h3>
+     <div class="phrases-loading"><span class="spinner"></span><span>正在读取学习记录…</span></div>
+     <div class="modal-actions">
+       <span class="modal-actions-spacer"></span>
+       <button class="btn btn-soft" type="button" data-modal-close>关闭</button>
+     </div>`,
+    'modal-phrases',
+  );
+  post({ type: 'loadMixedLearning' });
+}
+
+function renderMixedLearningModalBody() {
+  const m = appState.modal;
+  if (!m || m.kind !== 'mixed-learning') return;
+  const q = (m.filter || '').trim().toLowerCase();
+  const filtered = q
+    ? m.items.filter(
+        (it) =>
+          String(it.key || '').toLowerCase().includes(q) ||
+          String(it.text || '').toLowerCase().includes(q),
+      )
+    : m.items;
+
+  const listHtml = filtered.length
+    ? `<div class="mixed-learning-head"><span class="phrase-col-num">次数</span><span>编码</span><span>已确认词条</span><span></span></div>
+       <div class="phrases-scroll" id="mixed-learning-scroll">
+         ${filtered
+           .map(
+             (item, idx) => `<div class="mixed-learning-row" data-ml-idx="${idx}">
+               <span class="phrase-line-num">${Number(item.count || 0)}</span>
+               <span class="ml-code" title="${esc(item.key)}">${esc(item.key)}</span>
+               <span class="ml-text" title="${esc(item.text)}">${esc(item.text)}</span>
+               <button class="phrase-del-btn" type="button" title="删除此条" aria-label="删除 ${esc(item.text)}" data-ml-delete-key="${esc(item.key)}" data-ml-delete-text="${esc(item.text)}" data-busy-lock>${SVG.trash}</button>
+             </div>`,
+           )
+           .join('')}
+       </div>`
+    : `<div class="phrases-empty">
+         <div class="phrases-empty-title">${m.items.length ? '未找到匹配记录' : '还没有混输学习记录'}</div>
+         <div class="phrases-empty-sub">${m.items.length ? '尝试更换筛选关键词。' : '在中文模式下确认混输组合或含大写字母的术语后，会自动保存在这里。'}</div>
+       </div>`;
+
+  els.modalDialog.innerHTML = `
+    <h3 class="modal-title">混输学习记录</h3>
+    <p class="modal-body">仅学习主动确认过的混输组合与大写术语，删除后不再加权；不会影响自定义短语与个人词库。</p>
+    <div class="phrases-toolbar">
+      <input class="field-input ml-search-input" id="ml-filter-input" type="search" placeholder="筛选编码或词条…" value="${esc(m.filter || '')}" autocomplete="off">
+      <span class="phrases-count">共 ${m.items.length} 条</span>
+    </div>
+    ${listHtml}
+    ${
+      m.path
+        ? `<div class="path-box"><div class="path-label">保存位置</div><div class="selectable-path">${formatPathBreaks(m.path)}</div></div>`
+        : ''
+    }
+    <div class="modal-actions">
+      <button class="btn btn-danger-text" type="button" data-ml-action="clear" data-busy-lock${m.items.length ? '' : ' disabled'}>清空全部</button>
+      <button class="btn btn-soft" type="button" data-ml-action="export" data-busy-lock${m.items.length ? '' : ' disabled'}>导出 TSV</button>
+      <span class="modal-actions-spacer"></span>
+      <button class="btn btn-primary" type="button" data-modal-close>关闭</button>
+    </div>`;
 }
 
 function openAppRulesModal() {
@@ -1415,11 +1583,17 @@ els.pageViewport.addEventListener('click', (e) => {
     return;
   }
 
+  if (e.target.closest('#btn-manage-mixed-learning')) {
+    e.stopPropagation();
+    openMixedLearningModal();
+    return;
+  }
+
   if (e.target.closest('#btn-reset-settings')) {
     openConfirmModal({
       kind: 'confirm-reset',
       title: '恢复默认设置？',
-      body: '输入习惯、模糊音和候选外观将恢复默认值。词库和自定义短语会保留。',
+      body: '输入习惯、模糊音、领域词包和候选外观将恢复默认值。词库、混输学习记录和自定义短语会保留。',
       confirmLabel: '恢复默认',
       danger: false,
       onConfirm: () => post({ type: 'resetSettings' }),
@@ -1496,6 +1670,14 @@ els.pageViewport.addEventListener('click', (e) => {
       danger: true,
       onConfirm: () => post({ type: 'deleteBook', id: rec.id }),
     });
+    return;
+  }
+
+  const packRow = e.target.closest('[data-pack-toggle]');
+  if (packRow) {
+    const id = packRow.dataset.packToggle;
+    const prev = appState.settings.domain_packs || {};
+    commitSettings({ domain_packs: { ...DEFAULT_SETTINGS.domain_packs, ...prev, [id]: !prev[id] } });
     return;
   }
 
@@ -1618,10 +1800,46 @@ els.modalDialog.addEventListener('click', (e) => {
     const idx = Number(delRule.dataset.ruleDelete);
     appState.modal.items.splice(idx, 1);
     renderAppRulesModalBody();
+    return;
+  }
+  const mlDel = e.target.closest('[data-ml-delete-key]');
+  if (mlDel && appState.modal?.kind === 'mixed-learning') {
+    post({
+      type: 'deleteMixedLearning',
+      key: mlDel.dataset.mlDeleteKey,
+      text: mlDel.dataset.mlDeleteText,
+    });
+    return;
+  }
+  const mlAction = e.target.closest('[data-ml-action]');
+  if (mlAction && appState.modal?.kind === 'mixed-learning') {
+    const act = mlAction.dataset.mlAction;
+    if (act === 'export') post({ type: 'exportMixedLearning' });
+    else if (act === 'clear') {
+      openConfirmModal({
+        kind: 'confirm-clear-mixed-learning',
+        title: '清空全部混输学习记录？',
+        body: '清空后无法恢复，将不再对历史混输组合与大小写术语加权。不会影响自定义短语与个人词库。',
+        confirmLabel: '清空记录',
+        danger: true,
+        onConfirm: () => post({ type: 'clearMixedLearning' }),
+      });
+    }
   }
 });
 
 els.modalDialog.addEventListener('input', (e) => {
+  if (e.target.id === 'ml-filter-input' && appState.modal?.kind === 'mixed-learning') {
+    const caret = e.target.selectionStart ?? e.target.value.length;
+    appState.modal.filter = e.target.value;
+    renderMixedLearningModalBody();
+    const next = $('ml-filter-input');
+    if (next) {
+      next.focus();
+      next.setSelectionRange(caret, caret);
+    }
+    return;
+  }
   const ruleInput = e.target.closest('[data-rule-field="app"]');
   if (ruleInput && appState.modal?.kind === 'app-rules') {
     const idx = Number(ruleInput.dataset.idx);
@@ -1727,9 +1945,20 @@ window.__SUYAN_RECEIVE__ = function receive(ev) {
     case 'state': {
       if (!payload) break;
       if (typeof payload.version === 'string') appState.version = payload.version;
-      if (payload.settings) appState.settings = { ...DEFAULT_SETTINGS, ...payload.settings };
+      if (payload.settings) {
+        appState.settings = {
+          ...DEFAULT_SETTINGS,
+          ...payload.settings,
+          domain_packs: {
+            ...DEFAULT_SETTINGS.domain_packs,
+            ...(payload.settings.domain_packs || {}),
+          },
+        };
+      }
       if (typeof payload.systemDark === 'boolean') appState.systemDark = payload.systemDark;
       if (typeof payload.phrasesCount === 'number') appState.phrasesCount = payload.phrasesCount;
+      if (typeof payload.mixedLearningCount === 'number') appState.mixedLearningCount = payload.mixedLearningCount;
+      if (Array.isArray(payload.packStats) && payload.packStats.length) appState.packStats = payload.packStats;
       if (typeof payload.learningLocation === 'string') appState.learningLocation = payload.learningLocation;
       if (typeof payload.learningExists === 'boolean') appState.learningExists = payload.learningExists;
       if (Array.isArray(payload.records)) appState.records = payload.records;
@@ -1807,6 +2036,18 @@ window.__SUYAN_RECEIVE__ = function receive(ev) {
         appState.modal.serverConflicts = Array.isArray(payload?.conflictRows) ? payload.conflictRows : [];
         renderPhrasesModalBody();
       }
+      break;
+    }
+    case 'mixedLearning': {
+      if (Array.isArray(payload?.items)) {
+        appState.mixedLearningCount = payload.items.length;
+        syncActivePageInPlace();
+      }
+      if (appState.modal?.kind !== 'mixed-learning') break;
+      appState.modal.loading = false;
+      appState.modal.items = Array.isArray(payload?.items) ? payload.items : [];
+      appState.modal.path = payload?.path || '';
+      renderMixedLearningModalBody();
       break;
     }
   }

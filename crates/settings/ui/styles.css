@@ -1483,6 +1483,75 @@ input:focus-visible {
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
+.btn-compact {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.pack-count-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  background: var(--bg-card-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.ml-search-input {
+  max-width: 260px;
+  height: 30px;
+}
+
+.mixed-learning-head {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: 44px 180px 1fr 34px;
+  gap: 8px;
+  padding: 0 6px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.mixed-learning-head .phrase-col-num {
+  text-align: center;
+  white-space: nowrap;
+}
+
+.mixed-learning-row {
+  display: grid;
+  grid-template-columns: 44px 180px 1fr 34px;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: 9px;
+  transition: background-color 140ms ease;
+}
+
+.mixed-learning-row:hover {
+  background: var(--bg-hover);
+}
+
+.ml-code {
+  font-family: Consolas, "Segoe UI", monospace;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ml-text {
+  font-size: 13.5px;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Reduced Motion */
 @media (prefers-reduced-motion: reduce) {
   *,

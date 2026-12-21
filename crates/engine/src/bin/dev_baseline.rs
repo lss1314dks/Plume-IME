@@ -786,6 +786,7 @@ fn load_tsv_rows(path: &Path) -> Result<Vec<Vec<String>>> {
 fn main() -> Result<()> {
     let mut profile = Profile::Default;
     let mut literal_on = true;
+    let mut packs_all = false;
     let mut continuous = false;
     let mut local = false;
     let mut edit = false;
@@ -811,6 +812,13 @@ fn main() -> Result<()> {
                     other => anyhow::bail!("invalid --literal {other:?}"),
                 };
             }
+            "--packs" => {
+                packs_all = match args.next().as_deref() {
+                    Some("all") => true,
+                    Some("off") => false,
+                    other => anyhow::bail!("invalid --packs {other:?}"),
+                };
+            }
             "--out-dir" => {
                 out_dir = Some(PathBuf::from(args.next().context("missing --out-dir value")?));
             }
@@ -826,6 +834,13 @@ fn main() -> Result<()> {
     engine.settings.page = 5;
     engine.settings.emoji_picker = true;
     engine.settings.literal_protection = literal_on;
+    engine.settings.domain_packs = if packs_all {
+        DomainPacks::all()
+    } else {
+        DomainPacks::default()
+    };
+    engine.settings.mixed_learning = false;
+    reload_mixed_learning(false);
 
     // 1. Regression on existing sentences.tsv + sentences-extra.tsv
     // Keep page=8 and learning=false for standard apples-to-apples sentence regression.

@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use suyan_core::Settings;
+use suyan_core::{MixedLearningEntry, PackInfo, Settings};
 
 use crate::{
     books::Record,
@@ -25,6 +25,10 @@ pub enum FrontendMsg {
     ImportBooks,
     DeleteBook { id: String },
     ExportBooks { learning: bool },
+    LoadMixedLearning,
+    DeleteMixedLearning { key: String, text: String },
+    ClearMixedLearning,
+    ExportMixedLearning,
 }
 
 #[derive(Debug, Deserialize)]
@@ -62,11 +66,20 @@ impl From<&Record> for RecordDto {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MixedLearningPayload {
+    pub items: Vec<MixedLearningEntry>,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InitPayload {
     pub version: &'static str,
     pub settings: Settings,
     pub system_dark: bool,
     pub phrases_count: usize,
+    pub mixed_learning_count: usize,
+    pub pack_stats: Vec<PackInfo>,
     pub learning_location: String,
     pub learning_exists: bool,
     pub records: Vec<RecordDto>,
@@ -78,6 +91,8 @@ pub struct StatePayload {
     pub settings: Settings,
     pub system_dark: bool,
     pub phrases_count: usize,
+    pub mixed_learning_count: usize,
+    pub pack_stats: Vec<PackInfo>,
     pub learning_location: String,
     pub learning_exists: bool,
     pub records: Vec<RecordDto>,
@@ -135,6 +150,7 @@ pub enum BackendEvent {
     State(StatePayload),
     Phrases(PhrasesPayload),
     PhrasesSaved(PhrasesSavedPayload),
+    MixedLearning(MixedLearningPayload),
     WindowState(WindowStatePayload),
     DragState(DragStatePayload),
     Busy(BusyPayload),
@@ -181,6 +197,11 @@ mod tests {
             r#"{"type":"importBooks"}"#,
             r#"{"type":"deleteBook","id":"123.json"}"#,
             r#"{"type":"exportBooks","learning":true}"#,
+            r#"{"type":"loadMixedLearning"}"#,
+            r#"{"type":"deleteMixedLearning","key":"jiancharedis","text":"检查Redis"}"#,
+            r#"{"type":"clearMixedLearning"}"#,
+            r#"{"type":"exportMixedLearning"}"#,
+            r#"{"type":"saveSettings","settings":{"remember":true,"chinese_punctuation":true,"fuzzy":false,"learning":true,"page":5,"font":16,"theme":"Dark","fuzzy_retroflex":true,"fuzzy_nasals":true,"fuzzy_n_l":true,"emoji_picker":true,"emoji_history":true,"literal_protection":true,"app_rules":[],"domain_packs":{"ai":true,"frontend":false,"backend":true,"database":false,"cli":true},"mixed_learning":false}}"#,
         ];
         for raw in cases {
             serde_json::from_str::<FrontendMsg>(raw)

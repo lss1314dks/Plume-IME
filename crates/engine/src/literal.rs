@@ -163,10 +163,18 @@ impl LiteralSession {
         }
     }
 
-    pub fn refresh_mixed(&mut self, decoder: &mut super::mixed::Decoder) {
+    pub fn refresh_mixed(
+        &mut self,
+        decoder: &mut super::mixed::Decoder,
+        packs: suyan_core::DomainPacks,
+    ) {
         if !matches!(self.kind,LiteralKind::Identifier{..}) || !self.buf.contains('\'') {self.mixed.clear();return}
-        self.mixed=decoder.compose(&self.buf,&[]).map(|(_,v)|v).unwrap_or_default();
+        self.mixed=decoder.compose(&self.buf,&[],packs).map(|(_,v)|v).unwrap_or_default();
         self.selected=0;
+    }
+
+    pub fn buf(&self) -> &str {
+        &self.buf
     }
 
     fn choices(&self) -> Vec<String> {

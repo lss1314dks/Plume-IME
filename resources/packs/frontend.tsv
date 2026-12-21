@@ -1,0 +1,40 @@
+# 前端开发领域词包：alias<TAB>canonical<TAB>priority(primary|secondary)
+nodejs	Node.js	primary
+nextjs	Next.js	primary
+vuejs	Vue.js	primary
+nuxtjs	Nuxt.js	primary
+reactjs	React	primary
+typescript	TypeScript	primary
+javascript	JavaScript	primary
+tailwind	Tailwind CSS	primary
+tailwindcss	Tailwind CSS	primary
+shadcn	shadcn/ui	primary
+webpack	Webpack	primary
+vitest	Vitest	primary
+esbuild	esbuild	primary
+rollup	Rollup	primary
+playwright	Playwright	primary
+storybook	Storybook	primary
+eslint	ESLint	primary
+prettier	Prettier	primary
+biome	Biome	primary
+tsconfig	tsconfig	primary
+zustand	Zustand	primary
+redux	Redux	primary
+svelte	Svelte	primary
+angular	Angular	primary
+astro	Astro	primary
+electron	Electron	primary
+tauri	Tauri	primary
+webview	WebView2	primary
+graphql	GraphQL	primary
+trpc	tRPC	primary
+axios	Axios	primary
+figma	Figma	primary
+vite	Vite	secondary
+jsx	JSX	secondary
+tsx	TSX	secondary
+bun	Bun	secondary
+pnpm	pnpm	secondary
+sass	Sass	secondary
+less	Less	secondary

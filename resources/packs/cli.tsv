@@ -1,0 +1,39 @@
+# 命令行与 DevOps 领域词包：alias<TAB>canonical<TAB>priority(primary|secondary)
+kubectl	kubectl	primary
+terraform	Terraform	primary
+ansible	Ansible	primary
+dockerfile	Dockerfile	primary
+dockercompose	Docker Compose	primary
+githubactions	GitHub Actions	primary
+powershell	PowerShell	primary
+pwsh	pwsh	primary
+neovim	Neovim	primary
+ripgrep	ripgrep	primary
+rsync	rsync	primary
+openssl	OpenSSL	primary
+systemd	systemd	primary
+journalctl	journalctl	primary
+ffmpeg	FFmpeg	primary
+winget	winget	primary
+chocolatey	Chocolatey	primary
+homebrew	Homebrew	primary
+cmake	CMake	primary
+gradle	Gradle	primary
+maven	Maven	primary
+pytest	pytest	primary
+rustup	rustup	primary
+clippy	Clippy	primary
+gitbash	Git Bash	primary
+helm	Helm	secondary
+wsl	WSL	secondary
+tmux	tmux	secondary
+fzf	fzf	secondary
+jq	jq	secondary
+curl	curl	secondary
+wget	wget	secondary
+brew	brew	secondary
+ninja	Ninja	secondary
+ruff	Ruff	secondary
+uv	uv	secondary
+gh	gh	secondary
+choco	choco	secondary

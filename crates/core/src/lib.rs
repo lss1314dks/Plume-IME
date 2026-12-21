@@ -3,9 +3,19 @@ use std::{path::PathBuf,fs,io};
 pub mod app_rules;
 pub mod dictionaries;
 pub mod ipc;mod peer;
+pub mod mixed_learning;
+pub mod packs;
 pub use app_rules::{
     AppLanguageMode, AppLanguageRule, AppModeTracker, app_basename, effective_app_mode,
     match_app_rule, normalize_app_key, sanitize_app_rules,
+};
+pub use mixed_learning::{
+    MixedLearningEntry, clear_mixed_learning_at, delete_mixed_learning_at,
+    export_mixed_learning_tsv, is_learnable_confirmation, load_mixed_learning_from,
+    mixed_learning_path, normalize_learning_key, save_mixed_learning_to,
+};
+pub use packs::{
+    DomainPacks, PackId, PackInfo, PackPriority, PackTerm, all_pack_infos, lookup_pack_term,
 };
 
 pub fn parse_phrase(line: &str) -> Option<(&str, &str)> {
@@ -31,11 +41,14 @@ pub struct Settings {
     pub emoji_picker: bool, pub emoji_history: bool,
     pub literal_protection: bool,
     pub app_rules: Vec<AppLanguageRule>,
+    pub domain_packs: DomainPacks,
+    pub mixed_learning: bool,
 }
 impl Default for Settings {
     fn default()->Self{Self{remember:true,chinese_punctuation:true,fuzzy:false,learning:true,page:5,font:16,theme:Theme::System,
         fuzzy_retroflex:true, fuzzy_nasals:true, fuzzy_n_l:true, emoji_picker: true, emoji_history: true,
-        literal_protection: true, app_rules: Vec::new()}}
+        literal_protection: true, app_rules: Vec::new(), domain_packs: DomainPacks::default(),
+        mixed_learning: true}}
 }
 impl Settings {
     // Old settings with just fuzzy=true enable all three groups.
@@ -245,6 +258,8 @@ mod tests{
         assert_eq!(legacy.theme, Theme::Dark);
         assert!(legacy.literal_protection);
         assert!(legacy.app_rules.is_empty());
+        assert_eq!(legacy.domain_packs, DomainPacks::default());
+        assert!(legacy.mixed_learning);
 
         assert!(is_ipv4_or_port("127.0.0.1"));
         assert!(is_ipv4_or_port("127.0.0.1:8080"));
