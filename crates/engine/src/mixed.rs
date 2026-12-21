@@ -2,6 +2,7 @@ use super::{
     CString, Frame, HashMap, receive, sy_free, sy_new, sy_pick, sy_set_input, sy_snapshot,
 };
 use std::sync::OnceLock;
+use suyan_core::{DomainPacks, PackPriority, packs};
 
 #[derive(Default)]
 struct Terms {
@@ -188,8 +189,9 @@ impl Decoder {
         &mut self,
         raw: &str,
         choices: &[String],
+        packs: DomainPacks,
     ) -> Option<(usize, Vec<String>)> {
-        let (ambiguous, parts) = split(raw)?;
+        let (ambiguous, parts) = split(raw, packs)?;
         let mut lines = vec![String::new()];
         for (i, part) in parts.iter().enumerate() {
             match part {
@@ -211,7 +213,7 @@ enum Part<'a> {
     Literal(&'a str),
 }
 
-fn split(raw: &str) -> Option<(bool, Vec<Part<'_>>)> {
+fn split(raw: &str, enabled_packs: DomainPacks) -> Option<(bool, Vec<Part<'_>>)> {
     let mut parts = Vec::new();
     if raw.contains('\'') {
         let mut parts = raw.split('\'');
@@ -254,7 +256,7 @@ fn split(raw: &str) -> Option<(bool, Vec<Part<'_>>)> {
         ]
         .iter()
         .any(|prefix| raw[..pos].ends_with(prefix));
-        let found = dict
+        let base_found = dict
             .by_initial
             .get(&lower.as_bytes()[pos])
             .and_then(|bucket| {
@@ -275,22 +277,59 @@ fn split(raw: &str) -> Option<(bool, Vec<Part<'_>>)> {
                                 .bytes()
                                 .all(|b| b.is_ascii_uppercase()))
                 })
-            });
+            })
+            .map(|(key, name)| (key.as_str(), *name, false));
+        let pack_found = if enabled_packs.any_enabled() {
+            packs::bucket_by_initial(lower.as_bytes()[pos])
+                .iter()
+                .find(|term| {
+                    enabled_packs.is_enabled(term.pack)
+                        && lower[pos..].starts_with(term.alias)
+                        && (raw[pos..pos + term.alias.len()]
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase())
+                            || raw[pos..pos + term.alias.len()]
+                                .bytes()
+                                .all(|b| b.is_ascii_uppercase())
+                            || raw[pos..pos + term.alias.len()]
+                                == term.canonical.replace([' ', '.', '-', '/'], ""))
+                        && (term.priority == PackPriority::Primary && term.alias.len() >= 3
+                            || (short_context && term.alias.len() >= 2)
+                            || raw[pos..pos + term.alias.len()]
+                                .bytes()
+                                .all(|b| b.is_ascii_uppercase()))
+                })
+                .map(|term| {
+                    (
+                        term.alias,
+                        term.canonical,
+                        term.priority == PackPriority::Secondary,
+                    )
+                })
+        } else {
+            None
+        };
+        let found = match (base_found, pack_found) {
+            (Some(b), Some(p)) if p.0.len() > b.0.len() => Some(p),
+            (Some(b), _) => Some(b),
+            (None, Some(p)) => Some(p),
+            (None, None) => None,
+        };
         let ident = if has_case {
             identifier(&raw[pos..])
         } else {
             None
         };
         let (typed, name, ambiguous) = if let Some(name) =
-            ident.filter(|n| found.is_none_or(|(key, _)| n.len() > key.len()))
+            ident.filter(|n| found.is_none_or(|(key, _, _)| n.len() > key.len()))
         {
             (name, name, false)
-        } else if let Some((key, name)) = found {
+        } else if let Some((key, name, is_secondary)) = found {
             let typed = &raw[pos..pos + key.len()];
             (
                 typed,
-                *name,
-                (key.len() <= 3 || typed == *name) && typed == key,
+                name,
+                is_secondary || ((key.len() <= 3 || typed == name) && typed == key),
             )
         } else {
             pos += 1;
@@ -388,8 +427,14 @@ impl Edit {
         }
     }
 
-    pub(super) fn render(&self, decoder: &mut Decoder, page: usize, size: usize) -> Option<Frame> {
-        let (_, parts) = split(&self.raw)?;
+    pub(super) fn render(
+        &self,
+        decoder: &mut Decoder,
+        page: usize,
+        size: usize,
+        packs: DomainPacks,
+    ) -> Option<Frame> {
+        let (_, parts) = split(&self.raw, packs)?;
         let mut prefix = String::new();
         let mut picks = self.picks.iter();
         let id = decoder.id;
@@ -471,6 +516,7 @@ impl Edit {
         key: &super::Key,
         current: &Frame,
         size: usize,
+        packs: DomainPacks,
     ) -> Frame {
         use super::Key::*;
         let mut page = current.page;
@@ -521,7 +567,7 @@ impl Edit {
             f.selected = selected;
             return f;
         }
-        self.render(decoder, page, size)
+        self.render(decoder, page, size, packs)
             .unwrap_or_else(|| self.cancel())
     }
 }

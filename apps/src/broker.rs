@@ -11,11 +11,11 @@ pub fn start(ui:Sender<Display>)->anyhow::Result<()>{
     let mut tracker=AppModeTracker::new(saved);
     let (tx,rx)=mpsc::sync_channel::<(Request,Option<WordIndex>,mpsc::SyncSender<ipc::Reply>)>(64);
     let loading=Arc::new(Mutex::new(()));
-    for _ in 0..4 {
+    for worker in 0..5 {
         let tx=tx.clone();
         let loading=loading.clone();
         std::thread::spawn(move||{
-            let _=ipc::serve(move |r|{
+            let _=ipc::serve_channel(move |r|{
                 let wait=ipc::broker_timeout(&r.action);
                 let (reply,recv)=mpsc::sync_channel(1);
                 // Only one pipe worker can build an index; leave the others free for keys.
@@ -26,7 +26,7 @@ pub fn start(ui:Sender<Display>)->anyhow::Result<()>{
                 } else { None };
                 tx.try_send((r,words,reply)).ok()?;
                 recv.recv_timeout(wait).ok()
-            });
+            }, worker == 4);
         });
     }
     drop(tx);
@@ -35,7 +35,11 @@ pub fn start(ui:Sender<Display>)->anyhow::Result<()>{
     let mut dirty=false;
     let mut last_maint=Instant::now();
     loop{
-        let idle_wait = next_idle_wait(dirty || emoji_history_dirty(), &sessions, shown);
+        let idle_wait = next_idle_wait(
+            dirty || emoji_history_dirty() || mixed_learning_dirty(),
+            &sessions,
+            shown,
+        );
         let (r,words,reply)=match idle_wait {
             None => match rx.recv() {
                 Ok(pair)=>pair,
@@ -46,6 +50,7 @@ pub fn start(ui:Sender<Display>)->anyhow::Result<()>{
                 Err(mpsc::RecvTimeoutError::Disconnected)=>anyhow::bail!("Pipe closed"),
                 Err(mpsc::RecvTimeoutError::Timeout)=>{
                     flush_emoji_history();
+                    flush_mixed_learning();
                     if dirty {persist(tracker.saved());dirty=false;}
                     sessions.retain(|i,s|*i==shown||s.touched.elapsed()<Duration::from_secs(600));
                     last_maint=Instant::now();
@@ -158,9 +163,13 @@ pub fn start(ui:Sender<Display>)->anyhow::Result<()>{
         }
         f.serial=r.serial;
         let _=reply.send(Ok(f));
-        if maintain {flush_emoji_history();}
+        if maintain {
+            flush_emoji_history();
+            flush_mixed_learning();
+        }
     }
     flush_emoji_history();
+    flush_mixed_learning();
     let _=ui.try_send(Display::Quit);
     Ok(())
 }
@@ -197,6 +206,7 @@ fn reload(
     }
     *engine = next;
     configure_emoji_history(engine.settings.emoji_history);
+    reload_mixed_learning(engine.settings.mixed_learning);
     Ok(())
 }
 fn next_idle_wait(has_dirty: bool, sessions: &HashMap<u64, Entry>, shown: u64) -> Option<Duration> {

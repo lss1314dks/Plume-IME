@@ -1,0 +1,37 @@
+# 后端与云原生领域词包：alias<TAB>canonical<TAB>priority(primary|secondary)
+fastapi	FastAPI	primary
+django	Django	primary
+flask	Flask	primary
+express	Express	primary
+nestjs	NestJS	primary
+springboot	Spring Boot	primary
+grpc	gRPC	primary
+protobuf	Protobuf	primary
+kafka	Kafka	primary
+rabbitmq	RabbitMQ	primary
+nginx	Nginx	primary
+traefik	Traefik	primary
+oauth	OAuth	primary
+openapi	OpenAPI	primary
+swagger	Swagger	primary
+tokio	Tokio	primary
+axum	Axum	primary
+actix	Actix	primary
+celery	Celery	primary
+prometheus	Prometheus	primary
+grafana	Grafana	primary
+opentelemetry	OpenTelemetry	primary
+sentry	Sentry	primary
+webhook	Webhook	primary
+websocket	WebSocket	primary
+kubernetes	Kubernetes	primary
+istio	Istio	primary
+envoy	Envoy	primary
+hono	Hono	secondary
+caddy	Caddy	secondary
+fiber	Fiber	secondary
+jwt	JWT	secondary
+cors	CORS	secondary
+cdn	CDN	secondary
+rest	REST	secondary
+rpc	RPC	secondary

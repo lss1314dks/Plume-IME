@@ -13,7 +13,11 @@ use std::{
     thread,
     time::Duration,
 };
-use suyan_core::{Action as Control, Settings, Theme, beside, home, ipc};
+use suyan_core::{
+    Action as Control, PackInfo, Settings, Theme, all_pack_infos, beside, clear_mixed_learning_at,
+    delete_mixed_learning_at, export_mixed_learning_tsv, home, ipc, load_mixed_learning_from,
+    mixed_learning_path,
+};
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
@@ -29,9 +33,9 @@ use wry::{
 use crate::{
     books::{Record, learning_location, read_records, resolve_record_path},
     protocol::{
-        BackendEvent, BusyPayload, DragStatePayload, FrontendMsg, InitPayload, PhrasesSavedPayload,
-        RecordDto, StatePayload, ToastKind, ToastPayload, WindowCmd, WindowStatePayload,
-        encode_receive_script,
+        BackendEvent, BusyPayload, DragStatePayload, FrontendMsg, InitPayload,
+        MixedLearningPayload, PhrasesSavedPayload, RecordDto, StatePayload, ToastKind,
+        ToastPayload, WindowCmd, WindowStatePayload, encode_receive_script,
     },
 };
 
@@ -108,6 +112,13 @@ enum UserEvent {
     PhrasesSaved {
         result: Result<(usize, bool), phrases::ValidationError>,
     },
+    MixedLearningLoaded(MixedLearningPayload),
+    MixedLearningMutated {
+        message: String,
+        applied: bool,
+        payload: MixedLearningPayload,
+        is_error: bool,
+    },
 }
 
 struct BusyGuard {
@@ -138,6 +149,8 @@ struct AppState {
     system_dark: bool,
     records: Vec<Record>,
     phrases_count: usize,
+    mixed_learning_count: usize,
+    pack_stats: Vec<PackInfo>,
     busy: bool,
     revision: u64,
     shown: bool,
@@ -151,11 +164,15 @@ impl AppState {
         let last_effective_dark = effective_dark(&cfg, system_dark);
         let records = read_records().unwrap_or_default();
         let phrases_count = phrases::count();
+        let mixed_learning_count = load_mixed_learning_from(&mixed_learning_path()).len();
+        let pack_stats = all_pack_infos();
         Self {
             cfg,
             system_dark,
             records,
             phrases_count,
+            mixed_learning_count,
+            pack_stats,
             busy: false,
             revision: 0,
             shown: false,
@@ -180,6 +197,8 @@ impl AppState {
             settings: self.cfg.clone(),
             system_dark: self.system_dark,
             phrases_count: self.phrases_count,
+            mixed_learning_count: self.mixed_learning_count,
+            pack_stats: self.pack_stats.clone(),
             learning_exists: loc.is_dir(),
             learning_location: loc.display().to_string(),
             records: self.record_dtos(),
@@ -192,6 +211,8 @@ impl AppState {
             settings: self.cfg.clone(),
             system_dark: self.system_dark,
             phrases_count: self.phrases_count,
+            mixed_learning_count: self.mixed_learning_count,
+            pack_stats: self.pack_stats.clone(),
             learning_exists: loc.is_dir(),
             learning_location: loc.display().to_string(),
             records: self.record_dtos(),
@@ -652,6 +673,106 @@ fn handle_ipc_message(
                 guard.disarm();
             });
         }
+        FrontendMsg::LoadMixedLearning => {
+            let proxy = proxy.clone();
+            thread::spawn(move || {
+                let path = mixed_learning_path();
+                let items = load_mixed_learning_from(&path);
+                let _ = proxy.send_event(UserEvent::MixedLearningLoaded(MixedLearningPayload {
+                    items,
+                    path: path.display().to_string(),
+                }));
+            });
+        }
+        FrontendMsg::DeleteMixedLearning { key, text } => {
+            if state.busy {
+                return false;
+            }
+            state.busy = true;
+            state.revision = state.revision.wrapping_add(1);
+            send_busy(webview, true, "正在删除记录…");
+            let proxy = proxy.clone();
+            thread::spawn(move || {
+                let guard = BusyGuard::new(proxy.clone());
+                let path = mixed_learning_path();
+                let (message, is_error, applied) = match delete_mixed_learning_at(&path, &key, &text)
+                {
+                    Ok(true) => ("已删除该条混输学习记录".to_owned(), false, ipc::control(Control::ReloadSettings)),
+                    Ok(false) => ("记录已不存在".to_owned(), false, true),
+                    Err(e) => (format!("删除混输记录失败：{e}"), true, true),
+                };
+                let items = load_mixed_learning_from(&path);
+                let _ = proxy.send_event(UserEvent::MixedLearningMutated {
+                    message,
+                    applied,
+                    payload: MixedLearningPayload {
+                        items,
+                        path: path.display().to_string(),
+                    },
+                    is_error,
+                });
+                guard.disarm();
+            });
+        }
+        FrontendMsg::ClearMixedLearning => {
+            if state.busy {
+                return false;
+            }
+            state.busy = true;
+            state.revision = state.revision.wrapping_add(1);
+            send_busy(webview, true, "正在清空记录…");
+            let proxy = proxy.clone();
+            thread::spawn(move || {
+                let guard = BusyGuard::new(proxy.clone());
+                let path = mixed_learning_path();
+                let (message, is_error, applied) = match clear_mixed_learning_at(&path) {
+                    Ok(()) => ("已清空混输学习记录".to_owned(), false, ipc::control(Control::ReloadSettings)),
+                    Err(e) => (format!("清空混输记录失败：{e}"), true, true),
+                };
+                let items = load_mixed_learning_from(&path);
+                let _ = proxy.send_event(UserEvent::MixedLearningMutated {
+                    message,
+                    applied,
+                    payload: MixedLearningPayload {
+                        items,
+                        path: path.display().to_string(),
+                    },
+                    is_error,
+                });
+                guard.disarm();
+            });
+        }
+        FrontendMsg::ExportMixedLearning => {
+            if state.busy {
+                return false;
+            }
+            state.busy = true;
+            state.revision = state.revision.wrapping_add(1);
+            send_busy(webview, true, "等待导出…");
+            let mut dialog = rfd::FileDialog::new()
+                .set_title("导出混输学习记录")
+                .set_file_name("轻羽混输学习记录.tsv")
+                .add_filter("TSV 文件 (*.tsv)", &["tsv"])
+                .set_parent(window);
+            let home_dir = home();
+            if home_dir.is_dir() {
+                dialog = dialog.set_directory(home_dir);
+            }
+            let proxy = proxy.clone();
+            thread::spawn(move || {
+                let guard = BusyGuard::new(proxy.clone());
+                let Some(path) = dialog.save_file() else {
+                    return;
+                };
+                let _ = proxy.send_event(UserEvent::BusyMessage("正在导出…".into()));
+                let items = load_mixed_learning_from(&mixed_learning_path());
+                let res = export_mixed_learning_tsv(&path, &items)
+                    .map(|n| format!("已导出 {n} 条混输学习记录"))
+                    .map_err(|e| format!("导出混输记录失败：{e}"));
+                let _ = proxy.send_event(UserEvent::ExportDone(res));
+                guard.disarm();
+            });
+        }
     }
 
     false
@@ -868,6 +989,7 @@ fn main() {
                         state.busy = false;
                         state.cfg = cfg;
                         state.phrases_count = phrases_count;
+                        state.mixed_learning_count = load_mixed_learning_from(&mixed_learning_path()).len();
                         state.sync_theme(w, wv);
                         send_busy(wv, false, "");
                         let err_msg = match records {
@@ -978,6 +1100,34 @@ fn main() {
                     }
                     UserEvent::PhrasesLoaded(payload) => {
                         send_event(wv, &BackendEvent::Phrases(payload));
+                    }
+                    UserEvent::MixedLearningLoaded(payload) => {
+                        state.mixed_learning_count = payload.items.len();
+                        send_event(wv, &state.state_event());
+                        send_event(wv, &BackendEvent::MixedLearning(payload));
+                    }
+                    UserEvent::MixedLearningMutated {
+                        message,
+                        applied,
+                        payload,
+                        is_error,
+                    } => {
+                        state.busy = false;
+                        state.mixed_learning_count = payload.items.len();
+                        send_busy(wv, false, "");
+                        send_event(wv, &state.state_event());
+                        send_event(wv, &BackendEvent::MixedLearning(payload));
+                        if is_error {
+                            send_toast(wv, message, ToastKind::Error);
+                        } else if !applied {
+                            send_toast(
+                                wv,
+                                format!("{message}，未确认生效，请重新加载或重启输入法"),
+                                ToastKind::Warn,
+                            );
+                        } else {
+                            send_toast(wv, message, ToastKind::Success);
+                        }
                     }
                     UserEvent::PhrasesSaved { result } => {
                         state.busy = false;
