@@ -63,6 +63,25 @@ unsafe fn preceded_by_digit(ctx: &ITfContext, ec: u32) -> Result<bool> {
     Ok(read == 1 && (48..=57).contains(&text[0]))
 }
 
+// Check only the immediately preceding UTF-16 unit for ASCII path/identifier chars
+// so typing `/` inside a path or word never opens slash template mode.
+unsafe fn preceded_by_path_char(ctx: &ITfContext, ec: u32) -> Result<bool> {
+    let mut sel = TF_SELECTION::default();
+    let mut fetched = 0;
+    ctx.GetSelection(ec, TF_DEFAULT_SELECTION, std::slice::from_mut(&mut sel), &mut fetched)?;
+    let range = ManuallyDrop::into_inner(sel.range).ok_or(Error::from(E_FAIL))?;
+    range.Collapse(ec, TF_ANCHOR_START)?;
+    let mut moved = 0;
+    range.ShiftStart(ec, -1, &mut moved, std::ptr::null())?;
+    if moved == 0 { return Ok(false); }
+    let mut text = [0u16];
+    let mut read = 0;
+    range.GetText(ec, 0, &mut text, &mut read)?;
+    if read != 1 || text[0] > 127 { return Ok(false); }
+    let b = text[0] as u8;
+    Ok(b.is_ascii_alphanumeric() || matches!(b, b'.' | b':' | b'/' | b'\\' | b'_' | b'-' | b'~'))
+}
+
 // Check only whether the immediately preceding <=24 UTF-16 units end with an IPv4 or IPv4:port.
 // No surrounding text leaves this host.
 unsafe fn preceded_by_ip(ctx: &ITfContext, ec: u32) -> Result<bool> {
@@ -100,6 +119,8 @@ impl ITfEditSession_Impl for Edit_Impl{
                 Key::Char('/') if s.current.borrow().preedit.is_empty() => {
                     if preceded_by_ip(&self.ctx, ec).unwrap_or(false) {
                         Key::LiteralSlash
+                    } else if preceded_by_path_char(&self.ctx, ec).unwrap_or(false) {
+                        Key::PathSlash
                     } else { k }
                 }
                 _ => k,
@@ -118,7 +139,12 @@ impl ITfEditSession_Impl for Edit_Impl{
             let has_ui=!f.choices.is_empty() || f.emoji;
             let needs_write=!text_same
                 && (!f.commit.is_empty() || !f.preedit.is_empty() || s.composition.borrow().is_some());
-            let write_buf=needs_write.then(||(!f.preedit.is_empty(),if !f.preedit.is_empty(){f.preedit.encode_utf16().collect::<Vec<u16>>()}else{f.commit.encode_utf16().collect::<Vec<u16>>()},f.caret));
+            let write_buf=needs_write.then(||{
+                let composing=!f.preedit.is_empty();
+                let text=if composing{f.preedit.encode_utf16().collect::<Vec<u16>>()}else{f.commit.encode_utf16().collect::<Vec<u16>>()};
+                let caret_pos=if composing{Some(f.caret)}else{f.commit_caret};
+                (composing,text,caret_pos)
+            });
             s.set_frame(f);
             if !eaten{return Ok(())}
             if let Some((composing,text,caret))=write_buf{
@@ -154,16 +180,24 @@ impl ITfEditSession_Impl for Edit_Impl{
     }}
 }
 impl Edit_Impl {
-    unsafe fn write(&self,ec:u32,composing:bool,text:&[u16],caret_pos:i32)->Result<()>{
+    unsafe fn write(&self,ec:u32,composing:bool,text:&[u16],caret_pos:Option<i32>)->Result<()>{
         let s=&self.state;
         let old=s.composition.borrow().clone();
         let comp=if let Some(old)=old{old}else{
             let insert=self.ctx.cast::<ITfInsertAtSelection>()?;
             if !composing {
                 // RichEdit may keep the caret at the start of the returned range.
-                // Move it explicitly so adjacent punctuation keeps its input order.
+                // Move it explicitly so adjacent punctuation keeps its input order,
+                // or place it at the template's `{{cursor}}` offset when requested.
                 let caret = insert.InsertTextAtSelection(ec, INSERT_TEXT_AT_SELECTION_FLAGS(0), text)?;
-                caret.Collapse(ec, TF_ANCHOR_END)?;
+                if let Some(pos) = caret_pos {
+                    let mut moved = 0;
+                    caret.Collapse(ec, TF_ANCHOR_START)?;
+                    caret.ShiftStart(ec, pos, &mut moved, std::ptr::null())?;
+                    caret.Collapse(ec, TF_ANCHOR_START)?;
+                } else {
+                    caret.Collapse(ec, TF_ANCHOR_END)?;
+                }
                 return self.set_caret(ec, caret);
             }
             let selection=insert.InsertTextAtSelection(ec,TF_IAS_QUERYONLY,&[])?;
@@ -173,10 +207,13 @@ impl Edit_Impl {
         };
         let range=comp.GetRange()?;range.SetText(ec,0,text)?;
         let caret=comp.GetRange()?;
-        if composing{
-            let mut moved=0;caret.ShiftStart(ec,caret_pos,&mut moved,std::ptr::null())?;
-            caret.Collapse(ec,TF_ANCHOR_START)?;
-        }else{caret.Collapse(ec,TF_ANCHOR_END)?;}
+        if let Some(pos) = caret_pos {
+            let mut moved = 0;
+            caret.ShiftStart(ec, pos, &mut moved, std::ptr::null())?;
+            caret.Collapse(ec, TF_ANCHOR_START)?;
+        } else {
+            caret.Collapse(ec, TF_ANCHOR_END)?;
+        }
         let result = self.set_caret(ec, caret);
         if !composing{s.composition.take();comp.EndComposition(ec)?;}
         result
